@@ -6,6 +6,7 @@ import argparse
 import ctypes
 import os
 import queue
+import sys
 import threading
 import tkinter as tk
 import tkinter.font as tkfont
@@ -392,6 +393,12 @@ class BackupCleanerApp:
             value="尚未扫描。请先添加具体文件夹，再点击“开始扫描（只读）”；程序不会自动扫描任何磁盘。"
         )
         self.root.title(f"MC 备份清理器 v{__version__}")
+        icon_path = _resource_path("assets", "app.ico")
+        if icon_path.is_file():
+            try:
+                self.root.iconbitmap(default=str(icon_path))
+            except tk.TclError:
+                pass
         self.root.geometry("1280x860")
         self.root.minsize(1060, 720)
         self._configure_styles()
@@ -1439,6 +1446,14 @@ def _enable_dpi_awareness() -> None:
         ctypes.windll.shcore.SetProcessDpiAwareness(1)
     except (AttributeError, OSError):
         pass
+
+
+def _resource_path(*parts: str) -> Path:
+    """源码运行时从项目根读取；PyInstaller 单文件运行时从解包目录读取。"""
+
+    bundle_root = getattr(sys, "_MEIPASS", None)
+    base = Path(bundle_root) if bundle_root else Path(__file__).resolve().parent.parent
+    return base.joinpath(*parts)
 
 
 def main(argv: list[str] | None = None) -> int:
