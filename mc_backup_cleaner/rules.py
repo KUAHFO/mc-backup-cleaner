@@ -89,6 +89,8 @@ DEFAULT_BACKUP_CONTAINER_NAMES: tuple[str, ...] = (
 
 # 这些目录里放的是模组 jar、资源包、着色器、缓存等，不是本工具要清理的
 # 备份归档。命中的子目录整棵跳过，避免把普通压缩文件当成备份。
+# versions 不在此列：Forge/NeoForge 等版本隔离会让整个游戏目录位于
+# versions/<实例名>/，备份容器（如 versions/<实例名>/backups）必须在其中可见。
 DEFAULT_EXCLUDED_DIRECTORY_NAMES: tuple[str, ...] = (
     "mods",
     "resourcepacks",
@@ -100,13 +102,12 @@ DEFAULT_EXCLUDED_DIRECTORY_NAMES: tuple[str, ...] = (
     "logs",
     "crash-reports",
     ".git",
-    "versions",
     "cache",
     ".cache",
 )
 
-CONFIG_VERSION = 2
-SUPPORTED_CONFIG_VERSIONS = frozenset({1, 2})
+CONFIG_VERSION = 3
+SUPPORTED_CONFIG_VERSIONS = frozenset({1, 2, 3})
 
 # 用于识别“日期/时间命名”的归档或目录，例如：
 # 2025-05-06.zip、World_2025-05-06_17-01-02.zip、2025.05.06_17.01.02.zip
@@ -375,14 +376,21 @@ class BackupRules:
         raw_include_all = data.get("include_all_archives", False)
         if not isinstance(raw_include_all, bool):
             raise RuleError("include_all_archives 必须是 true 或 false。")
+        raw_excluded = string_list(
+            "excluded_directory_names", DEFAULT_EXCLUDED_DIRECTORY_NAMES
+        )
+        if version < 3:
+            # v1.1.0 的默认规则误把 versions 整棵跳过，保存的 v2 配置也带上了它。
+            # 升级时移除该默认排除项；v3 起用户显式写回的 versions 会保留。
+            raw_excluded = [
+                value for value in raw_excluded if value.casefold() != "versions"
+            ]
         return cls(
             tuple(string_list("folder_patterns", DEFAULT_FOLDER_PATTERNS)),
             tuple(string_list("archive_extensions", DEFAULT_ARCHIVE_EXTENSIONS)),
             tuple(string_list("archive_name_patterns", DEFAULT_ARCHIVE_NAME_PATTERNS)),
             tuple(string_list("backup_container_names", DEFAULT_BACKUP_CONTAINER_NAMES)),
-            tuple(
-                string_list("excluded_directory_names", DEFAULT_EXCLUDED_DIRECTORY_NAMES)
-            ),
+            tuple(raw_excluded),
             raw_include_all,
         )
 
