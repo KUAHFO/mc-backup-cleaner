@@ -9,6 +9,8 @@ import tempfile
 import uuid
 from pathlib import Path
 
+from mc_backup_cleaner.recycle_bin import RecycleError
+
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 TEST_TMP = PROJECT_ROOT / ".test-tmp"
@@ -55,3 +57,37 @@ def remove_junction(link: Path) -> None:
 
     if os.path.lexists(link):
         os.rmdir(link)
+
+
+class FakeRecycleBackend:
+    """把假测试项改名进测试目录内的“假回收站”，不调用永久删除，也不碰真实回收站。"""
+
+    def __init__(self, trash_dir: Path, on_move=None) -> None:
+        self.trash_dir = trash_dir
+        self.trash_dir.mkdir(parents=True, exist_ok=True)
+        self.on_move = on_move
+        self.calls: list[str] = []
+        self.moved: list[tuple[str, str]] = []
+
+    def move_to_recycle(self, path: str) -> str:
+        self.calls.append(path)
+        target = self.trash_dir / f"fake-trash-{len(self.calls):03d}-{Path(path).name}"
+        if target.exists():
+            raise RecycleError("测试目标重名")
+        os.replace(path, target)
+        self.moved.append((path, str(target)))
+        if self.on_move is not None:
+            self.on_move(path, self)
+        return str(target)
+
+
+class FailingFakeBackend(FakeRecycleBackend):
+    def __init__(self, trash_dir: Path, fail_path: str) -> None:
+        super().__init__(trash_dir)
+        self.fail_path = fail_path
+
+    def move_to_recycle(self, path: str) -> str:
+        if os.path.normcase(path) == os.path.normcase(self.fail_path):
+            self.calls.append(path)
+            raise RecycleError("模拟回收站拒绝：回收站不可用")
+        return super().move_to_recycle(path)
