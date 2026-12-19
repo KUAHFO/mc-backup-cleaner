@@ -32,7 +32,7 @@ from .rules import (
     RuleError,
     default_config_path,
     load_rules,
-    rules_from_text,
+    rules_from_fields,
     save_rules,
 )
 from .safety import RootRejected, normalize_scan_root
@@ -73,7 +73,7 @@ ISSUE_LABELS = {
 
 
 class RuleEditorDialog(tk.Toplevel):
-    """编辑识别规则的模态窗口；保存时由回调决定是否接受。"""
+    """编辑候选规则的模态窗口；按“目录”和“归档”分页。"""
 
     def __init__(
         self,
@@ -85,7 +85,8 @@ class RuleEditorDialog(tk.Toplevel):
         self.title("识别规则设置")
         self.transient(parent)
         self.resizable(True, True)
-        self.geometry("760x530")
+        self.geometry("880x680")
+        self.minsize(760, 600)
         self.on_save = on_save
         self._build(parent, rules)
         self.protocol("WM_DELETE_WINDOW", self.destroy)
@@ -97,60 +98,156 @@ class RuleEditorDialog(tk.Toplevel):
         frame = ttk.Frame(self, padding=(16, 14))
         frame.pack(fill="both", expand=True)
         frame.columnconfigure(0, weight=1)
-        frame.rowconfigure(2, weight=1)
+        frame.rowconfigure(1, weight=1)
 
         intro = (
-            "仅在文件夹名称或归档扩展名上匹配，不区分大小写。文件夹规则支持 * 和 ? 通配符。\n"
-            "规则只用于产生“候选备份”，可能误报；增加更宽泛的规则前请考虑误选风险。"
+            "规则只产生“候选备份”，不读取归档内容，也不保证可安全删除。\n"
+            "默认按已知备份位置、备份词或日期命名匹配，不再把所有 ZIP/7z 都列出。"
         )
-        ttk.Label(frame, text=intro, justify="left", wraplength=710).grid(
+        ttk.Label(frame, text=intro, justify="left", wraplength=830).grid(
             row=0, column=0, sticky="w", pady=(0, 10)
         )
-        ttk.Label(frame, text="备份文件夹名称 / 通配符（每行一个）").grid(
-            row=1, column=0, sticky="w", pady=(0, 4)
-        )
-        text_wrap = ttk.Frame(frame)
-        text_wrap.grid(row=2, column=0, sticky="nsew")
-        text_wrap.columnconfigure(0, weight=1)
-        text_wrap.rowconfigure(0, weight=1)
+        self.notebook = ttk.Notebook(frame)
+        self.notebook.grid(row=1, column=0, sticky="nsew")
+
+        dir_tab = ttk.Frame(self.notebook, padding=(12, 10))
+        archive_tab = ttk.Frame(self.notebook, padding=(12, 10))
+        self.notebook.add(dir_tab, text="文件夹与备份目录")
+        self.notebook.add(archive_tab, text="归档与识别方式")
+        dir_tab.columnconfigure(0, weight=1)
+        dir_tab.rowconfigure(1, weight=1)
+        archive_tab.columnconfigure(0, weight=1)
+        archive_tab.rowconfigure(3, weight=1)
+
+        ttk.Label(
+            dir_tab,
+            text="单个文件夹备份的名称 / 通配符（每行一个；命中后整个文件夹作为一项，不再进入内部找归档）",
+        ).grid(row=0, column=0, sticky="w", pady=(0, 4))
+        patterns_wrap = ttk.Frame(dir_tab)
+        patterns_wrap.grid(row=1, column=0, sticky="nsew")
+        patterns_wrap.columnconfigure(0, weight=1)
+        patterns_wrap.rowconfigure(0, weight=1)
         self.patterns_text = tk.Text(
-            text_wrap,
+            patterns_wrap,
             wrap="none",
-            height=16,
-            width=72,
+            height=12,
+            width=76,
             relief="solid",
             borderwidth=1,
             highlightthickness=0,
             undo=True,
         )
-        scroll = ttk.Scrollbar(text_wrap, orient="vertical", command=self.patterns_text.yview)
+        scroll = ttk.Scrollbar(patterns_wrap, orient="vertical", command=self.patterns_text.yview)
         self.patterns_text.configure(yscrollcommand=scroll.set)
         self.patterns_text.grid(row=0, column=0, sticky="nsew")
         scroll.grid(row=0, column=1, sticky="ns")
         self.patterns_text.insert("1.0", "\n".join(rules.folder_patterns))
 
-        ttk.Label(frame, text="归档扩展名（空格、逗号或分号分隔；.zip、.7z 也可写成 zip、7z）").grid(
-            row=3, column=0, sticky="w", pady=(12, 4)
+        ttk.Label(
+            dir_tab,
+            text="已知备份存储目录名（逗号或空白分隔；它们是容器，内部具体备份会单独列出）",
+        ).grid(row=2, column=0, sticky="w", pady=(10, 3))
+        self.backup_container_names_var = tk.StringVar(
+            value=", ".join(rules.backup_container_names)
         )
+        ttk.Entry(dir_tab, textvariable=self.backup_container_names_var).grid(
+            row=3, column=0, sticky="ew"
+        )
+        ttk.Label(
+            dir_tab,
+            text=(
+                "默认容器：backups、backup（FTB / Advanced / Textile 等）、simplebackups、bkups、备份。"
+                "\nSimple Backups 时间戳备份链按整组列出；Bkups 只查看 Manual / Auto / Exit。"
+            ),
+            foreground="#4b5563",
+            justify="left",
+        ).grid(row=4, column=0, sticky="w", pady=(3, 8))
+        ttk.Label(
+            dir_tab,
+            text="排除的目录名（逗号或空白分隔；这些目录整棵跳过，不按文件名/位置找候选）",
+        ).grid(row=5, column=0, sticky="w", pady=(0, 3))
+        self.excluded_dirs_var = tk.StringVar(
+            value=", ".join(rules.excluded_directory_names)
+        )
+        ttk.Entry(dir_tab, textvariable=self.excluded_dirs_var).grid(
+            row=6, column=0, sticky="ew"
+        )
+        ttk.Label(
+            dir_tab,
+            text="默认跳过 mods、resourcepacks、shaderpacks、datapacks、libraries、assets、versions、.git 等。",
+            foreground="#4b5563",
+        ).grid(row=7, column=0, sticky="w", pady=(3, 0))
+
+        ttk.Label(
+            archive_tab,
+            text="归档扩展名（空格、逗号或分号分隔；.zip、.tar.zst 等可省略前导点）",
+        ).grid(row=0, column=0, sticky="w", pady=(0, 3))
         self.extensions_var = tk.StringVar(value=" ".join(rules.archive_extensions))
-        ttk.Entry(frame, textvariable=self.extensions_var).grid(row=4, column=0, sticky="ew")
+        ttk.Entry(archive_tab, textvariable=self.extensions_var).grid(
+            row=1, column=0, sticky="ew", pady=(0, 9)
+        )
+        ttk.Label(
+            archive_tab,
+            text="归档文件名的备份词 / 通配符（每行一个；仅用于不在已知备份目录内的归档）",
+        ).grid(row=2, column=0, sticky="w", pady=(0, 4))
+        archive_wrap = ttk.Frame(archive_tab)
+        archive_wrap.grid(row=3, column=0, sticky="nsew")
+        archive_wrap.columnconfigure(0, weight=1)
+        archive_wrap.rowconfigure(0, weight=1)
+        self.archive_patterns_text = tk.Text(
+            archive_wrap,
+            wrap="none",
+            height=7,
+            width=76,
+            relief="solid",
+            borderwidth=1,
+            highlightthickness=0,
+            undo=True,
+        )
+        archive_scroll = ttk.Scrollbar(
+            archive_wrap, orient="vertical", command=self.archive_patterns_text.yview
+        )
+        self.archive_patterns_text.configure(yscrollcommand=archive_scroll.set)
+        self.archive_patterns_text.grid(row=0, column=0, sticky="nsew")
+        archive_scroll.grid(row=0, column=1, sticky="ns")
+        self.archive_patterns_text.insert("1.0", "\n".join(rules.archive_name_patterns))
+        ttk.Label(
+            archive_tab,
+            text=(
+                "已知备份目录（backups、backup、simplebackups、bkups、备份）内的归档按位置入选；"
+                "\n目录外还可用备份词，或含日期的名称（如 2025-05-06、World_2025.05.06_17-01-02）。"
+            ),
+            foreground="#4b5563",
+            justify="left",
+        ).grid(row=4, column=0, sticky="w", pady=(4, 8))
+        self.include_all_var = tk.BooleanVar(value=rules.include_all_archives)
+        ttk.Checkbutton(
+            archive_tab,
+            text="列出所有已配置扩展名的归档（旧行为，容易把普通压缩包当成备份；默认关闭）",
+            variable=self.include_all_var,
+        ).grid(row=5, column=0, sticky="w")
 
         buttons = ttk.Frame(frame)
-        buttons.grid(row=5, column=0, sticky="e", pady=(14, 0))
+        buttons.grid(row=2, column=0, sticky="e", pady=(12, 0))
         ttk.Button(buttons, text="取消", command=self.destroy).grid(row=0, column=0, padx=(0, 8))
         ttk.Button(buttons, text="保存并应用", command=self._save).grid(row=0, column=1)
         self.update_idletasks()
         try:
-            x = parent.winfo_rootx() + max(30, (parent.winfo_width() - 760) // 2)
-            y = parent.winfo_rooty() + max(30, (parent.winfo_height() - 530) // 2)
-            self.geometry(f"760x530+{x}+{y}")
+            x = parent.winfo_rootx() + max(25, (parent.winfo_width() - 880) // 2)
+            y = parent.winfo_rooty() + max(25, (parent.winfo_height() - 680) // 2)
+            self.geometry(f"880x680+{x}+{y}")
         except tk.TclError:
             pass
 
     def _save(self) -> None:
         try:
-            new_rules = rules_from_text(
-                self.patterns_text.get("1.0", "end-1c"), self.extensions_var.get()
+            new_rules = rules_from_fields(
+                self.patterns_text.get("1.0", "end-1c"),
+                self.extensions_var.get(),
+                archive_name_patterns_text=self.archive_patterns_text.get("1.0", "end-1c"),
+                backup_container_names_text=self.backup_container_names_var.get(),
+                excluded_directory_names_text=self.excluded_dirs_var.get(),
+                include_all_archives=self.include_all_var.get(),
             )
             if self.on_save(new_rules):
                 self.destroy()
@@ -399,8 +496,8 @@ class BackupCleanerApp:
                 self.root.iconbitmap(default=str(icon_path))
             except tk.TclError:
                 pass
-        self.root.geometry("1280x860")
-        self.root.minsize(1060, 720)
+        self.root.geometry("1420x900")
+        self.root.minsize(1120, 740)
         self._configure_styles()
         self._build_ui()
         self._refresh_roots_list()
@@ -454,8 +551,8 @@ class BackupCleanerApp:
         self.banner_label = tk.Label(
             banner,
             text=(
-                "所有结果都只是“候选备份”，不代表绝对安全可删。请自行核对名称、路径、类型与时间后再决定。\n"
-                "扫描是只读的；不会自动扫描任何磁盘，也不会跟随符号链接或目录联接。"
+                "所有结果都只是“候选备份”，不代表绝对安全可删。请结合“命中依据”、完整路径、时间自行核对。\n"
+                "不会自动扫描任何磁盘；默认只认备份目录、备份词/日期命名并排除模组/资源包等普通归档，不跟随链接或目录联接。"
             ),
             bg="#fff4d6",
             fg="#4a3300",
@@ -627,7 +724,7 @@ class BackupCleanerApp:
         tree_wrap.grid(row=0, column=0, sticky="nsew")
         tree_wrap.columnconfigure(0, weight=1)
         tree_wrap.rowconfigure(0, weight=1)
-        columns = ("name", "path", "kind", "size", "created", "modified")
+        columns = ("name", "path", "kind", "reason", "size", "created", "modified")
         self.tree = ttk.Treeview(
             tree_wrap,
             columns=columns,
@@ -641,19 +738,21 @@ class BackupCleanerApp:
         self.tree.configure(yscrollcommand=vsb.set, xscrollcommand=hsb.set)
         vsb.grid(row=0, column=1, sticky="ns")
         hsb.grid(row=1, column=0, sticky="ew")
-        self.tree.column("#0", width=50, minwidth=50, stretch=False, anchor="center")
+        self.tree.column("#0", width=48, minwidth=48, stretch=False, anchor="center")
         self.tree.heading("#0", text="选择")
-        self.tree.column("name", width=185, minwidth=120, stretch=False, anchor="w")
+        self.tree.column("name", width=165, minwidth=120, stretch=False, anchor="w")
         self.tree.heading("name", text="名称")
-        self.tree.column("path", width=380, minwidth=220, stretch=True, anchor="w")
+        self.tree.column("path", width=300, minwidth=200, stretch=True, anchor="w")
         self.tree.heading("path", text="完整路径")
-        self.tree.column("kind", width=145, minwidth=130, stretch=False, anchor="w")
+        self.tree.column("kind", width=132, minwidth=120, stretch=False, anchor="w")
         self.tree.heading("kind", text="候选类型")
-        self.tree.column("size", width=160, minwidth=125, stretch=False, anchor="e")
+        self.tree.column("reason", width=270, minwidth=190, stretch=False, anchor="w")
+        self.tree.heading("reason", text="命中依据")
+        self.tree.column("size", width=125, minwidth=115, stretch=False, anchor="e")
         self.tree.heading("size", text="大小", command=lambda: self._on_heading("size"))
-        self.tree.column("created", width=158, minwidth=145, stretch=False, anchor="center")
+        self.tree.column("created", width=148, minwidth=140, stretch=False, anchor="center")
         self.tree.heading("created", text="创建时间", command=lambda: self._on_heading("created"))
-        self.tree.column("modified", width=158, minwidth=145, stretch=False, anchor="center")
+        self.tree.column("modified", width=148, minwidth=140, stretch=False, anchor="center")
         self.tree.heading("modified", text="修改时间（参考）")
         self.tree.tag_configure("checked", background="#e7f0ff")
         self.tree.bind("<Button-1>", self._on_tree_click)
@@ -857,6 +956,7 @@ class BackupCleanerApp:
                     item.name,
                     item.path,
                     item.kind.label,
+                    item.matched_rule,
                     format_candidate_size(item),
                     format_local_time(item.created_at),
                     format_local_time(item.modified_at),
