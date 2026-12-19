@@ -94,21 +94,27 @@ class DesktopAppTests(unittest.TestCase):
         self.fail("等待界面状态超时")
 
     def make_fixture(self) -> tuple[Path, dict[str, Path]]:
-        root = self.workdir / "假备份 根目录"
+        root = self.workdir / ".minecraft"
         root.mkdir()
         old = root / "backup-old"
         old.mkdir()
         (old / "level.dat").write_bytes(b"a" * 1500)
-        newer = root / "saves" / "backups"
+        newer = root / "saves" / "backup-nested"
         newer.mkdir(parents=True)
         (newer / "region.mca").write_bytes(b"b" * 300)
         (newer / "nested.zip").write_bytes(b"z" * 50)
-        zh_zip = root / "存档 七月.ZIP"
+        # 真实的备份存储目录是容器：内部任意名称的归档按位置单独列为候选。
+        backups = root / "backups"
+        backups.mkdir()
+        zh_zip = backups / "存档 七月.ZIP"
         zh_zip.write_bytes(b"z" * 4096)
-        nested = root / "saves" / "普通目录"
-        nested.mkdir()
-        seven = nested / "世界 快照.7z"
+        seven = backups / "世界 快照.7z"
         seven.write_bytes(b"7" * 2048)
+        # 普通模组/资源包/下载归档不应出现在候选中。
+        (root / "mods").mkdir()
+        (root / "mods" / "普通 模组包.zip").write_bytes(b"m" * 777)
+        (root / "downloads").mkdir()
+        (root / "downloads" / "普通整合包.zip").write_bytes(b"d" * 888)
         (root / "some_snapshots").mkdir()
         return root, {
             "old": old,
@@ -177,7 +183,10 @@ class DesktopAppTests(unittest.TestCase):
         self.assertFalse(self.app.last_result.cancelled)
         self.assertEqual(len(self.app.candidates), 4)
         names = {item.name for item in self.app.candidates}
-        self.assertEqual(names, {"backup-old", "backups", "存档 七月.ZIP", "世界 快照.7z"})
+        self.assertEqual(names, {"backup-old", "backup-nested", "存档 七月.ZIP", "世界 快照.7z"})
+        self.assertNotIn("普通 模组包.zip", names)
+        self.assertNotIn("普通整合包.zip", names)
+        self.assertNotIn("backups", names)
         self.assertNotIn("some_snapshots", names)
         self.assertEqual(self.app.issues, [])
         self.assertEqual(len(self.app.tree.get_children()), 4)
@@ -187,11 +196,18 @@ class DesktopAppTests(unittest.TestCase):
         # 默认创建时间新到旧，与纯逻辑排序一致；未知时间不会凭空出现。
         expected_default = [item.path for item in sort_candidates(self.app.candidates)]
         self.assertEqual([item.path for item in self.app._visible], expected_default)
+        reason_by_name = {}
         for iid in self.app.tree.get_children():
             values = self.app.tree.item(iid, "values")
-            self.assertRegex(values[4], r"^\d{4}-\d{2}-\d{2} ")
             self.assertRegex(values[5], r"^\d{4}-\d{2}-\d{2} ")
+            self.assertRegex(values[6], r"^\d{4}-\d{2}-\d{2} ")
+            self.assertTrue(values[3], "命中依据列不能为空")
             self.assertEqual(self.app.tree.item(iid, "text"), "☐")
+            reason_by_name[values[0]] = values[3]
+        self.assertIn("位于备份目录 'backups' 内", reason_by_name["存档 七月.ZIP"])
+        self.assertIn("位于备份目录 'backups' 内", reason_by_name["世界 快照.7z"])
+        self.assertIn("backup-*", reason_by_name["backup-old"])
+        self.assertIn("backup-*", reason_by_name["backup-nested"])
 
         # 按大小降序/升序，再点击创建时间表头切换新→旧。
         self.app.sort_var.set("大小：大 → 小")
@@ -231,7 +247,8 @@ class DesktopAppTests(unittest.TestCase):
         self.assertEqual(len(self.app._visible), 4)
 
         # 勾选当前筛选结果只影响可见行；清除全部勾选后总大小归零。
-        self.app.filter_var.set("saves")
+        # 两个勾选可见项都在 backups 容器里，之前勾选的 backup-old 被筛选隐藏。
+        self.app.filter_var.set("backups")
         self.root.update()
         self.app._check_visible()
         self.assertEqual(len(self.app.selection), 3)  # 2 个可见项 + 之前被筛掉的 backup-old。
@@ -258,8 +275,8 @@ class DesktopAppTests(unittest.TestCase):
         self.app._refresh_view()
         for iid in self.app.tree.get_children():
             values = self.app.tree.item(iid, "values")
-            self.assertEqual(values[4], "未知")
             self.assertEqual(values[5], "未知")
+            self.assertEqual(values[6], "未知")
         # 未知创建时间始终排在最后。
         self.assertEqual(
             sum(1 for item in self.app._visible[: -4] if item.created_at is None),
@@ -307,10 +324,23 @@ class DesktopAppTests(unittest.TestCase):
             dialog.patterns_text.delete("1.0", "end")
             dialog.patterns_text.insert("1.0", "快照-*\n我的备份\n")
             dialog.extensions_var.set("zip, rar")
+            dialog.archive_patterns_text.delete("1.0", "end")
+            dialog.archive_patterns_text.insert("1.0", "*manual*\n*快照*\n")
+            dialog.backup_container_names_var.set("backups, custom-backups")
+            dialog.excluded_dirs_var.set("mods, tmp-cache")
+            dialog.include_all_var.set(True)
             dialog._save()
             self.root.update()
-            expected = BackupRules(("快照-*", "我的备份"), (".zip", ".rar"))
+            expected = BackupRules(
+                ("快照-*", "我的备份"),
+                (".zip", ".rar"),
+                ("*manual*", "*快照*"),
+                ("backups", "custom-backups"),
+                ("mods", "tmp-cache"),
+                True,
+            )
             self.assertEqual(self.app.rules, expected)
+            self.assertTrue(self.app.rules.include_all_archives)
             self.assertEqual(load_rules(self.config_path), expected)
             self.assertEqual(dialog.winfo_exists(), 0)
             self.assertIn("已保存并应用", self.app.status_var.get())
@@ -365,8 +395,10 @@ class DesktopAppTests(unittest.TestCase):
     def test_scan_issues_are_shown_and_remaining_candidates_still_complete(self) -> None:
         root = self.workdir / "root"
         root.mkdir()
-        (root / "good.zip").write_bytes(b"good")
-        vanished = root / "vanished.7z"
+        backups = root / "backups"
+        backups.mkdir()
+        (backups / "good.zip").write_bytes(b"good")
+        vanished = backups / "vanished.7z"
         vanished.write_bytes(b"fake")
         vanished_key = os.path.normcase(str(vanished))
 
@@ -450,7 +482,7 @@ class DesktopAppTests(unittest.TestCase):
         for item in chosen:
             self.assertIn(item.path, listing)
         self.assertNotIn(by_name["世界 快照.7z"].path, listing)
-        self.assertNotIn(by_name["backups"].path, listing)
+        self.assertNotIn(by_name["backup-nested"].path, listing)
         safety = dialog.safety_label.cget("text")
         self.assertIn("不会立即释放磁盘空间", safety)
         self.assertIn("不会清空回收站", safety)
@@ -497,7 +529,7 @@ class DesktopAppTests(unittest.TestCase):
         for item in chosen:
             self.assertFalse(Path(item.path).exists())
         remaining_names = {item.name for item in self.app.candidates}
-        self.assertEqual(remaining_names, {"backups", "世界 快照.7z"})
+        self.assertEqual(remaining_names, {"backup-nested", "世界 快照.7z"})
         self.assertEqual(len(self.app.tree.get_children()), 2)
         self.assertTrue(paths["newer"].exists())
         self.assertTrue(paths["seven"].exists())

@@ -107,7 +107,7 @@ class NativeRecycleIntegrationTests(unittest.TestCase):
         (self.folder / "子目录 假").mkdir(parents=True)
         (self.folder / "假世界.dat").write_bytes(b"fake folder data " * 20)
         (self.folder / "子目录 假" / "区块 数据.bin").write_bytes(b"nested fake " * 13)
-        self.unselected = self.root / "不要移动.7z"
+        self.unselected = self.root / "不要移动-备份.7z"
         self.unselected.write_bytes(b"leave this fake item alone")
         self.own_bin = Path(os.path.splitdrive(str(self.workdir))[0] + "\\$Recycle.Bin") / _current_user_sid()
 

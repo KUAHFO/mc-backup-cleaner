@@ -37,7 +37,7 @@ class DeletionPlanTests(unittest.TestCase):
         (self.root / "backup-old" / "level.dat").write_bytes(b"a" * 100)
         self.zip_path = self.root / "世界 备份.ZIP"
         self.zip_path.write_bytes(b"z" * 40)
-        self.seven_path = self.root / "older.7z"
+        self.seven_path = self.root / "older-backup.7z"
         self.seven_path.write_bytes(b"7" * 30)
         (self.root / "not-a-candidate.txt").write_bytes(b"x")
         self.scan = BackupScanner().scan([str(self.root)])
@@ -129,7 +129,7 @@ class DeletionServiceTests(unittest.TestCase):
         (self.folder / "嵌套 目录").mkdir(parents=True)
         (self.folder / "level.dat").write_bytes(b"L" * 77)
         (self.folder / "嵌套 目录" / "region.bin").write_bytes(b"R" * 15)
-        self.other = self.root / "unselected.7z"
+        self.other = self.root / "unselected-backup.7z"
         self.other.write_bytes(b"O" * 9)
         self.scan = BackupScanner().scan([str(self.root)])
         self.assertEqual(len(self.scan.candidates), 3)

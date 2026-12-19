@@ -4,18 +4,29 @@ from __future__ import annotations
 
 import math
 import os
+import re
 import stat
 import threading
 from collections.abc import Callable, Iterable
 from typing import Any
 
 from .models import BackupCandidate, ItemKind, ScanIssue, ScanResult
-from .rules import BackupRules, kind_for_extension
+from .rules import BackupRules, is_timestamped_name, kind_for_extension
 from .safety import REPARSE_POINT_ATTRIBUTE, RootRejected, normalize_scan_root
 
 CandidateCallback = Callable[[BackupCandidate], None]
 IssueCallback = Callable[[ScanIssue], None]
 ProgressCallback = Callable[[int], None]
+
+# 扫描上下文。已知备份存储目录本身是容器，不作为单个候选；内部具体备份
+# 才逐项列出。Simple Backups 的新版链目录和 Bkups 的分类目录有专门处理。
+CTX_NONE = "none"
+CTX_BACKUPS = "backups"
+CTX_SIMPLE = "simplebackups"
+CTX_BKUPS_ROOT = "bkups_root"
+CTX_BKUPS_TYPE = "bkups_type"
+CTX_ARCHIVE_CONTAINERS = {CTX_BACKUPS, CTX_SIMPLE, CTX_BKUPS_TYPE}
+_SIMPLE_CHAIN_DIR_RE = re.compile(r"^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}$")
 
 
 def _event_is_set(cancel_event: threading.Event | None) -> bool:
@@ -76,9 +87,16 @@ def _issue_for_oserror(error: OSError, path: str, *, while_measuring: bool = Fal
 class BackupScanner:
     """对用户明确选择的根目录执行只读扫描。
 
-    扫描根目录本身不会成为候选，只有它下面的后代才会被识别。这样即使用户
-    选择了名为 ``backups`` 的文件夹，也能逐个查看内部的备份，而不是把整个
-    根目录当成一项。``scandir_func`` 和 ``lstat_func`` 仅用于测试故障注入。
+    扫描根目录本身不会成为候选。默认只有以下情况列为候选：
+
+    * 位于已知备份存储目录内的已配置归档文件；
+    * 位于已知备份目录内、名称为日期/时间的目录格式备份；
+    * 普通位置的文件名命中备份词或日期/时间命名规则的归档；
+    * 名称匹配备份规则的普通文件夹（整个文件夹作为一项）。
+
+    排除目录内的普通归档默认不列为候选。``include_all_archives`` 可恢复旧的
+    “所有已配置扩展名的归档都列出”行为，供确实想全量查看的用户显式开启。
+    ``scandir_func`` 和 ``lstat_func`` 仅用于测试故障注入。
     """
 
     def __init__(
@@ -165,12 +183,19 @@ class BackupScanner:
         on_issue: IssueCallback | None,
         on_progress: ProgressCallback | None,
     ) -> None:
-        stack = [root]
+        all_mode = self.rules.include_all_archives
+        root_kind = None if all_mode else self.rules.container_kind(os.path.basename(root))
+        root_context = CTX_NONE
+        root_label = ""
+        if root_kind is not None:
+            root_context = CTX_BKUPS_ROOT if root_kind == "bkups" else root_kind
+            root_label = os.path.basename(root)
+        stack: list[tuple[str, str, str]] = [(root, root_context, root_label)]
         while stack:
             if _event_is_set(cancel_event):
                 result.cancelled = True
                 return
-            current = stack.pop()
+            current, context, context_label = stack.pop()
             try:
                 iterator = self._scandir(current)
             except OSError as exc:
@@ -207,15 +232,73 @@ class BackupScanner:
                             continue
                         mode = info.st_mode
                         if stat.S_ISDIR(mode):
-                            pattern = self.rules.match_folder(entry.name)
-                            if pattern is None:
-                                stack.append(path)
+                            name = entry.name
+                            if context == CTX_BKUPS_ROOT:
+                                if name.casefold() in {"manual", "auto", "exit"}:
+                                    stack.append((path, CTX_BKUPS_TYPE, name))
                                 continue
+
+                            if context == CTX_NONE:
+                                if not all_mode and self.rules.is_excluded_directory(name):
+                                    # mods、resourcepacks、libraries、.git 等整棵跳过。
+                                    continue
+                                if not all_mode:
+                                    kind = self.rules.container_kind(name)
+                                    if kind is not None:
+                                        child_context = (
+                                            CTX_BKUPS_ROOT if kind == "bkups" else kind
+                                        )
+                                        stack.append((path, child_context, name))
+                                        continue
+                                rule_basis: str | None = None
+                                pattern = self.rules.match_folder(name)
+                                if pattern is not None:
+                                    rule_basis = f"文件夹名匹配规则 {pattern!r}"
+                                else:
+                                    stack.append((path, context, context_label))
+                                    continue
+                            elif context == CTX_SIMPLE:
+                                if _SIMPLE_CHAIN_DIR_RE.fullmatch(name):
+                                    rule_basis = (
+                                        f"位于 Simple Backups 目录 {context_label!r} 内的"
+                                        "时间戳备份链目录（整组，不拆散分片）"
+                                    )
+                                else:
+                                    stack.append((path, context, context_label))
+                                    continue
+                            elif context == CTX_BACKUPS:
+                                pattern = self.rules.match_folder(name)
+                                if pattern is not None:
+                                    rule_basis = f"文件夹名匹配规则 {pattern!r}"
+                                elif is_timestamped_name(name):
+                                    rule_basis = (
+                                        f"位于备份目录 {context_label!r} 内的日期/时间命名目录"
+                                        "（可能是目录格式备份）"
+                                    )
+                                else:
+                                    stack.append((path, context, context_label))
+                                    continue
+                            elif context == CTX_BKUPS_TYPE:
+                                pattern = self.rules.match_folder(name)
+                                if pattern is not None:
+                                    rule_basis = f"文件夹名匹配规则 {pattern!r}"
+                                elif is_timestamped_name(name):
+                                    rule_basis = (
+                                        f"位于 Bkups 的 {context_label} 备份目录内的"
+                                        "日期/时间命名目录（可能是目录格式备份）"
+                                    )
+                                else:
+                                    stack.append((path, context, context_label))
+                                    continue
+                            else:
+                                stack.append((path, context, context_label))
+                                continue
+                            assert rule_basis is not None
                             measured = self._measure_folder(
                                 path,
                                 root,
                                 info,
-                                f"文件夹名匹配规则 {pattern!r}",
+                                rule_basis,
                                 result,
                                 cancel_event,
                                 on_issue,
@@ -229,6 +312,37 @@ class BackupScanner:
                             extension = self.rules.match_archive(entry.name)
                             if extension is None:
                                 continue
+                            if context == CTX_BKUPS_ROOT and not all_mode:
+                                # Bkups 只把 Manual / Auto / Exit 作为备份区域；
+                                # bkups 根下的其他文件不是本工具的候选项。
+                                continue
+                            if all_mode:
+                                basis = f"已开启“列出所有归档文件” · 扩展名 {extension}"
+                            elif context == CTX_BACKUPS:
+                                basis = f"位于备份目录 {context_label!r} 内（按位置）"
+                                path_parts = {
+                                    part.casefold()
+                                    for part in os.path.normpath(current).split(os.sep)
+                                }
+                                if path_parts & {"differential", "incremental"}:
+                                    basis += "；差分/增量集合可能依赖同组其他文件"
+                            elif context == CTX_SIMPLE:
+                                basis = (
+                                    f"位于 Simple Backups 目录 {context_label!r} 内（按位置）"
+                                )
+                            elif context == CTX_BKUPS_TYPE:
+                                basis = (
+                                    f"位于 Bkups 的 {context_label} 备份目录内（按位置）"
+                                    "；差分备份可能依赖同组其他文件"
+                                )
+                            else:
+                                name_match = self.rules.match_archive_name(entry.name)
+                                if name_match is None:
+                                    continue
+                                if name_match == "日期/时间命名":
+                                    basis = "文件名符合日期/时间命名（按名称）"
+                                else:
+                                    basis = f"文件名匹配备份规则 {name_match!r}"
                             candidate = BackupCandidate(
                                 path=path,
                                 name=entry.name,
@@ -237,7 +351,7 @@ class BackupScanner:
                                 size_complete=True,
                                 created_at=_creation_timestamp(info),
                                 modified_at=_timestamp(info, "st_mtime"),
-                                matched_rule=f"扩展名 {extension}",
+                                matched_rule=basis,
                                 root=root,
                                 contains_links=False,
                                 file_id=(int(info.st_dev), int(info.st_ino)),

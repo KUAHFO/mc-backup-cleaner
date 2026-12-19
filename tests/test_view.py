@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import unittest
+from dataclasses import replace
 
 from mc_backup_cleaner.models import BackupCandidate, ItemKind
 from mc_backup_cleaner.view import (
@@ -123,6 +124,18 @@ class ViewLogicTests(unittest.TestCase):
         self.assertEqual(len(filter_candidates(items, kind_filter="all")), 4)
         self.assertEqual(len(filter_candidates(items, kind_filter="bogus")), 4)
 
+    def test_filter_can_search_the_hit_reason_column(self) -> None:
+        located = replace(
+            candidate("random-name.zip"),
+            matched_rule="位于备份目录 'backups' 内（按位置）",
+        )
+        named = replace(
+            candidate("world-backup.zip"),
+            matched_rule="文件名匹配备份规则 '*backup*'",
+        )
+        self.assertEqual(filter_candidates([located, named], "位于备份目录"), [located])
+        self.assertEqual(filter_candidates([located, named], "文件名匹配"), [named])
+
     def test_selection_survives_filtering_and_resolves_only_current_candidates(self) -> None:
         a = candidate("a.zip")
         b = candidate("b.zip")
@@ -153,4 +166,3 @@ class ViewLogicTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-

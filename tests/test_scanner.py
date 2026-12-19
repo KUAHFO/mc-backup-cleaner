@@ -23,27 +23,38 @@ class ScannerTests(unittest.TestCase):
         self.workdir = make_test_dir("scan-")
         self.addCleanup(cleanup_test_dir, self.workdir)
 
-    def test_scan_backup_folders_archives_sizes_and_times(self) -> None:
-        root = self.workdir / "backups"
+    def test_minecraft_root_only_lists_context_or_backup_named_archives(self) -> None:
+        root = self.workdir / ".minecraft"
         root.mkdir()
-        folder = root / "backup-one"
+        backups = root / "backups"
+        backups.mkdir()
+        context_zip = backups / "2026-1-2_3-4-5.zip"
+        context_zip.write_bytes(b"z" * 12)
+        context_any = backups / "任意名称的快照.zip"
+        context_any.write_bytes(b"q" * 33)
+        (backups / "backups.json").write_text("{}", encoding="utf-8")
+
+        folder = root / "config" / "backup-one"
         (folder / "level").mkdir(parents=True)
         (folder / "a.bin").write_bytes(b"1234")
         (folder / "level" / "b.bin").write_bytes(b"123456")
         (folder / "inner.zip").write_bytes(b"z" * 99)
-        (root / "backup-empty").mkdir()
-        saves = root / "saves"
-        saves.mkdir()
-        (saves / "保存 一个.ZIP").write_bytes(b"z" * 12)
+        (root / "config" / "backup-empty").mkdir()
+        saves = root / "saves" / "世界"
+        saves.mkdir(parents=True)
+        dated = saves / "世界_2025-05-06_17-01-02.ZIP"
+        dated.write_bytes(b"d" * 20)
         (saves / "说明.txt").write_bytes(b"not a backup")
-        mods = root / "mods"
-        mods.mkdir()
-        (mods / "old 存档.7z").write_bytes(b"7" * 7)
-        (mods / "disguised.zip.txt").write_bytes(b"not a backup")
-        ordinary = root / "ordinary" / "sub"
-        ordinary.mkdir(parents=True)
-        (ordinary / "other.zip").write_bytes(b"z" * 5)
-        (ordinary / "plain.bin").write_bytes(b"x")
+        downloads = root / "downloads"
+        downloads.mkdir()
+        named = downloads / "old-backup.7z"
+        named.write_bytes(b"7" * 7)
+        (downloads / "普通整合包.zip").write_bytes(b"n" * 5)
+        (downloads / "disguised.zip.txt").write_bytes(b"not a backup")
+        for excluded in ("mods", "resourcepacks", "shaderpacks", "logs", ".git"):
+            directory = root / excluded
+            directory.mkdir()
+            (directory / "backup-inside-excluded.zip").write_bytes(b"x" * 4)
 
         events: list[str] = []
         progress: list[int] = []
@@ -59,13 +70,21 @@ class ScannerTests(unittest.TestCase):
         by_name = {item.name: item for item in result.candidates}
         self.assertEqual(
             set(by_name),
-            {"backup-one", "backup-empty", "保存 一个.ZIP", "old 存档.7z", "other.zip"},
+            {
+                "backup-one",
+                "backup-empty",
+                "2026-1-2_3-4-5.zip",
+                "任意名称的快照.zip",
+                "世界_2025-05-06_17-01-02.ZIP",
+                "old-backup.7z",
+            },
         )
-        # 扫描根目录本身名为 backups，但根目录本身永远不作为候选。
         self.assertFalse(any(os.path.normcase(item.path) == os.path.normcase(str(root)) for item in result.candidates))
-        # 普通子目录中的归档会列出；备份文件夹内部的归档只计入文件夹大小，不重复列出。
         self.assertNotIn("inner.zip", by_name)
-        self.assertEqual(len(result.candidates), 5)
+        self.assertNotIn("backups", by_name)
+        self.assertNotIn("backup-inside-excluded.zip", by_name)
+        self.assertNotIn("普通整合包.zip", by_name)
+        self.assertEqual(len(result.candidates), 6)
         self.assertEqual(result.issues, [])
         self.assertEqual(set(events), {item.path for item in result.candidates})
 
@@ -84,12 +103,17 @@ class ScannerTests(unittest.TestCase):
         self.assertTrue(empty.size_complete)
         self.assertEqual(empty.kind, ItemKind.FOLDER)
 
-        archive = by_name["保存 一个.ZIP"]
-        self.assertEqual(archive.kind, ItemKind.ZIP)
-        self.assertEqual(archive.size_bytes, 12)
-        self.assertTrue(archive.path.endswith("保存 一个.ZIP"))
-        self.assertEqual(by_name["old 存档.7z"].kind, ItemKind.SEVEN_ZIP)
-        self.assertEqual(by_name["other.zip"].kind, ItemKind.ZIP)
+        self.assertEqual(by_name["2026-1-2_3-4-5.zip"].kind, ItemKind.ZIP)
+        self.assertEqual(by_name["2026-1-2_3-4-5.zip"].size_bytes, 12)
+        self.assertEqual(by_name["2026-1-2_3-4-5.zip"].path, str(context_zip))
+        self.assertIn("位于备份目录 'backups' 内", by_name["2026-1-2_3-4-5.zip"].matched_rule)
+        self.assertIn("位于备份目录 'backups' 内", by_name["任意名称的快照.zip"].matched_rule)
+        self.assertEqual(by_name["任意名称的快照.zip"].size_bytes, 33)
+        self.assertEqual(by_name["任意名称的快照.zip"].path, str(context_any))
+        self.assertEqual(by_name["世界_2025-05-06_17-01-02.ZIP"].kind, ItemKind.ZIP)
+        self.assertIn("日期/时间命名", by_name["世界_2025-05-06_17-01-02.ZIP"].matched_rule)
+        self.assertEqual(by_name["old-backup.7z"].kind, ItemKind.SEVEN_ZIP)
+        self.assertIn("*backup*", by_name["old-backup.7z"].matched_rule)
         for item in result.candidates:
             self.assertNotEqual(os.path.normcase(item.path), os.path.normcase(str(root)))
             self.assertTrue(
@@ -103,12 +127,12 @@ class ScannerTests(unittest.TestCase):
         root.mkdir()
         (root / "快照-星期一").mkdir()
         (root / "backups").mkdir()
-        (root / "world.rar").write_bytes(b"r" * 3)
+        (root / "world-backup.rar").write_bytes(b"r" * 3)
         (root / "ignored.zip").write_bytes(b"z" * 4)
         scanner = BackupScanner(BackupRules(("快照-*",), (".rar",)))
         result = scanner.scan([str(root)])
-        self.assertEqual({item.name for item in result.candidates}, {"快照-星期一", "world.rar"})
-        archive = next(item for item in result.candidates if item.name == "world.rar")
+        self.assertEqual({item.name for item in result.candidates}, {"快照-星期一", "world-backup.rar"})
+        archive = next(item for item in result.candidates if item.name == "world-backup.rar")
         self.assertEqual(archive.kind, ItemKind.ARCHIVE)
 
     def test_unreadable_and_vanished_paths_are_reported_without_stopping(self) -> None:
@@ -121,12 +145,12 @@ class ScannerTests(unittest.TestCase):
         (forbidden / "backup-hidden").mkdir(parents=True)
         (forbidden / "backup-hidden" / "secret.bin").write_bytes(b"x" * 50)
 
-        backup_folder = root / "backups"
+        backup_folder = root / "backup-one"
         blocked = backup_folder / "blocked"
         blocked.mkdir(parents=True)
         (backup_folder / "readable.bin").write_bytes(b"12345")
         (blocked / "unreadable.bin").write_bytes(b"x" * 100)
-        vanished = root / "vanishing.zip"
+        vanished = root / "vanishing-backup.zip"
         vanished.write_bytes(b"gone")
 
         def key(path: str | os.PathLike[str]) -> str:
@@ -150,11 +174,11 @@ class ScannerTests(unittest.TestCase):
         self.assertFalse(result.cancelled)
         by_name = {item.name: item for item in result.candidates}
         self.assertIn("完整 备份.zip", by_name)
-        self.assertIn("backups", by_name)
-        self.assertNotIn("vanishing.zip", by_name)
+        self.assertIn("backup-one", by_name)
+        self.assertNotIn("vanishing-backup.zip", by_name)
         self.assertNotIn("backup-hidden", by_name)
         # 权限不足的备份子目录不会阻止扫描，但该候选的大小只能报告为“至少 5 字节”。
-        folder = by_name["backups"]
+        folder = by_name["backup-one"]
         self.assertEqual(folder.size_bytes, 5)
         self.assertFalse(folder.size_complete)
         # 根目录和不可读路径都报告；其余路径继续被扫描。
@@ -162,7 +186,7 @@ class ScannerTests(unittest.TestCase):
         self.assertIn(("root_not_found", "missing-root"), issues_by_code)
         self.assertIn(("permission_denied", "forbidden"), issues_by_code)
         self.assertIn(("permission_denied", "blocked"), issues_by_code)
-        self.assertIn(("not_found", "vanishing.zip"), issues_by_code)
+        self.assertIn(("not_found", "vanishing-backup.zip"), issues_by_code)
         self.assertEqual(result.issues, callback_issues)
         for path in (good_archive, vanished):
             self.assertTrue(path.exists())
@@ -177,7 +201,7 @@ class ScannerTests(unittest.TestCase):
         external_bulk.mkdir()
         (external_bulk / "huge.bin").write_bytes(b"y" * 9000)
 
-        folder = root / "backups"
+        folder = root / "backup-linked"
         folder.mkdir()
         (folder / "own.bin").write_bytes(b"12345")
         escape = folder / "escape"
@@ -189,7 +213,7 @@ class ScannerTests(unittest.TestCase):
 
         result = BackupScanner().scan([str(root)])
         self.assertFalse(result.cancelled)
-        self.assertEqual([item.name for item in result.candidates], ["backups"])
+        self.assertEqual([item.name for item in result.candidates], ["backup-linked"])
         candidate = result.candidates[0]
         self.assertEqual(candidate.size_bytes, 5)
         self.assertTrue(candidate.size_complete)
@@ -208,7 +232,7 @@ class ScannerTests(unittest.TestCase):
     def test_missing_time_is_kept_unknown(self) -> None:
         root = self.workdir / "root"
         root.mkdir()
-        (root / "fresh.zip").write_bytes(b"z")
+        (root / "fresh-backup.zip").write_bytes(b"z")
         with patch("mc_backup_cleaner.scanner._creation_timestamp", return_value=None):
             result = BackupScanner().scan([str(root)])
         self.assertEqual(len(result.candidates), 1)
@@ -245,7 +269,7 @@ class ScannerTests(unittest.TestCase):
 
     def test_cancel_during_folder_size_measurement_returns_promptly(self) -> None:
         root = self.workdir / "root"
-        folder = root / "backups"
+        folder = root / "backup-big"
         folder.mkdir(parents=True)
         for index in range(20):
             (folder / f"part-{index}.bin").write_bytes(b"x" * 10)
