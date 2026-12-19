@@ -5,10 +5,12 @@ from dataclasses import replace
 
 from mc_backup_cleaner.models import BackupCandidate, ItemKind
 from mc_backup_cleaner.view import (
+    UNKNOWN_MODPACK_LABEL,
     SelectionState,
     filter_candidates,
     format_candidate_size,
     format_local_time,
+    format_modpack,
     format_selection_summary,
     format_size,
     sort_candidates,
@@ -23,6 +25,7 @@ def candidate(
     created: float | None = 1_700_000_000.0,
     complete: bool = True,
     path: str | None = None,
+    modpack: str | None = None,
 ) -> BackupCandidate:
     full_path = path or rf"F:\假数据\扫描根\{name}"
     return BackupCandidate(
@@ -36,6 +39,7 @@ def candidate(
         matched_rule=f"测试匹配 {name}",
         root=r"F:\假数据\扫描根",
         file_id=(1, 1),
+        modpack=modpack,
     )
 
 
@@ -135,6 +139,18 @@ class ViewLogicTests(unittest.TestCase):
         )
         self.assertEqual(filter_candidates([located, named], "位于备份目录"), [located])
         self.assertEqual(filter_candidates([located, named], "文件名匹配"), [named])
+
+    def test_modpack_is_displayed_and_searchable_with_honest_fallback(self) -> None:
+        self.assertEqual(format_modpack("1.20.1FORGE"), "1.20.1FORGE")
+        self.assertEqual(format_modpack(None), UNKNOWN_MODPACK_LABEL)
+        self.assertEqual(format_modpack(""), UNKNOWN_MODPACK_LABEL)
+        self.assertEqual(UNKNOWN_MODPACK_LABEL, "未归属版本")
+        forge = candidate("forge.zip", modpack="1.20.1FORGE")
+        fabric = candidate("fabric.zip", modpack="Fabric 1.21")
+        unknown = candidate("root.zip")
+        self.assertEqual(filter_candidates([forge, fabric, unknown], "1.20.1FORGE"), [forge])
+        self.assertEqual(filter_candidates([forge, fabric, unknown], "fabric"), [fabric])
+        self.assertEqual(filter_candidates([forge, fabric, unknown], "未归属"), [unknown])
 
     def test_selection_survives_filtering_and_resolves_only_current_candidates(self) -> None:
         a = candidate("a.zip")

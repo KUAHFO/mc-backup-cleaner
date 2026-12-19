@@ -24,6 +24,7 @@ SORT_OPTIONS: tuple[SortOption, ...] = (
 )
 DEFAULT_SORT_LABEL = SORT_OPTIONS[0].label
 SORT_BY_LABEL = {option.label: option for option in SORT_OPTIONS}
+UNKNOWN_MODPACK_LABEL = "未归属版本"
 
 KIND_FILTERS: tuple[tuple[str, str], ...] = (
     ("all", "全部类型"),
@@ -68,6 +69,12 @@ def format_local_time(timestamp: float | None) -> str:
         return "未知"
 
 
+def format_modpack(modpack: str | None) -> str:
+    """versions/<名称>/ 下的候选显示名称；其余不猜测来源。"""
+
+    return modpack if modpack else UNKNOWN_MODPACK_LABEL
+
+
 def sort_candidates(
     candidates: Iterable[BackupCandidate], key: str = "created", descending: bool = True
 ) -> list[BackupCandidate]:
@@ -105,7 +112,15 @@ def filter_candidates(
     for item in candidates:
         if kind_value != "all" and item.kind.value != kind_value:
             continue
-        haystack = "\n".join((item.name, item.path, item.kind.label, item.matched_rule)).casefold()
+        haystack = "\n".join(
+            (
+                item.name,
+                item.path,
+                item.kind.label,
+                item.matched_rule,
+                format_modpack(item.modpack),
+            )
+        ).casefold()
         if all(term in haystack for term in terms):
             result.append(item)
     return result
@@ -156,4 +171,3 @@ def format_selection_summary(selected: Sequence[BackupCandidate]) -> str:
             f"（其中 {incomplete} 项大小不完整）"
         )
     return f"已勾选 {count} 项 · 合计 {format_size(total)}"
-

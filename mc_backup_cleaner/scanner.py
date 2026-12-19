@@ -57,6 +57,23 @@ def _creation_timestamp(stat_result: os.stat_result) -> float | None:
     return None
 
 
+def modpack_from_path(path: str) -> str | None:
+    """从完整路径的 versions/<名称>/ 片段识别来源整合包，不读取其他文件。"""
+
+    try:
+        parts = os.path.normpath(path).split(os.sep)
+    except (TypeError, ValueError):
+        return None
+    # 需要 versions 后面至少还有“实例名”和候选自身的路径分量。
+    for index in range(len(parts) - 2):
+        part = parts[index]
+        if part.casefold() == "versions":
+            name = parts[index + 1]
+            if name and name not in {".", ".."}:
+                return name
+    return None
+
+
 def _issue_for_oserror(error: OSError, path: str, *, while_measuring: bool = False) -> ScanIssue:
     if isinstance(error, PermissionError):
         return ScanIssue(
@@ -355,6 +372,7 @@ class BackupScanner:
                                 root=root,
                                 contains_links=False,
                                 file_id=(int(info.st_dev), int(info.st_ino)),
+                                modpack=modpack_from_path(path),
                             )
                         else:
                             # 设备、管道等特殊条目不是备份。
@@ -450,4 +468,5 @@ class BackupScanner:
             root=root,
             contains_links=contains_links,
             file_id=(int(folder_info.st_dev), int(folder_info.st_ino)),
+            modpack=modpack_from_path(path),
         )
