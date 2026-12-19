@@ -59,4 +59,10 @@ class ScanResult:
     issues: list[ScanIssue] = field(default_factory=list)
     cancelled: bool = False
     scanned_entries: int = 0
+    completed: bool = True
 
+    @property
+    def usable_for_deletion(self) -> bool:
+        """只有完整、未被取消的扫描结果才能作为删除操作的白名单来源。"""
+
+        return self.completed and not self.cancelled

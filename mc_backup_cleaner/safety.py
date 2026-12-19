@@ -128,7 +128,9 @@ def is_protected_broad_path(
     return False
 
 
-def _check_ancestors_not_reparse(absolute: str) -> None:
+def ensure_no_reparse_chain(absolute: str) -> None:
+    """逐级检查从盘符根到给定绝对路径的每一层，不跟随重解析点。"""
+
     drive, tail = os.path.splitdrive(absolute)
     current = drive + os.sep if drive else os.sep
     for part in [item for item in tail.replace("/", "\\").split("\\") if item]:
@@ -177,6 +179,5 @@ def normalize_scan_root(raw_path: str) -> str:
         )
     if not stat.S_ISDIR(info.st_mode):
         raise RootRejected(f"所选路径不是文件夹：{absolute}", "root_not_directory")
-    _check_ancestors_not_reparse(absolute)
+    ensure_no_reparse_chain(absolute)
     return absolute
-

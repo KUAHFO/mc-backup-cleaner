@@ -142,7 +142,7 @@ class BackupScanner:
         if on_progress is not None:
             on_progress(result.scanned_entries)
         if result.cancelled:
-            result.cancelled = True
+            result.completed = False
         return result
 
     def _report(
