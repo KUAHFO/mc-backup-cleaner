@@ -35,7 +35,6 @@ class StrictMinecraftRuleTests(unittest.TestCase):
             "screenshots": "shot.zip",
             "logs": "log.zip",
             "crash-reports": "crash.zip",
-            "versions": "version.zip",
             "cache": "cache.zip",
             ".cache": "dotcache.zip",
             ".git": "object.zip",
@@ -74,6 +73,41 @@ class StrictMinecraftRuleTests(unittest.TestCase):
         self.assertNotIn(ordinary.name, by_name)
         # 只 lstat 了被排除目录的入口，没有进入任何被排除目录读取其子项。
         self.assertEqual(visited_excluded, [])
+
+    def test_version_isolated_game_directory_backups_are_found(self) -> None:
+        # 复现实际布局：.minecraft/versions/1.20.1FORGE/backups/2026-12-19_19-31-54.zip
+        instance = self.root / "versions" / "1.20.1FORGE"
+        backup = _write(
+            instance / "backups" / "2026-12-19_19-31-54.zip",
+            7 * 1024 * 1024,
+        )
+        # 同一版本实例里的其他位置也按正常的严格规则处理。
+        _write(instance / "1.20.1FORGE.jar", 1024)
+        _write(instance / "普通版本文件.zip", 5)
+        _write(instance / "mods" / "普通模组.zip", 6)
+        _write(instance / "mods" / "某模组备份功能.zip", 6)
+        simple = _write(
+            self.root / "versions" / "另一个实例" / "simplebackups" / "任意名称.zip",
+            5,
+        )
+        named = _write(
+            self.root / "versions" / "另一个实例" / "manual-backup.zip",
+            4,
+        )
+        result = BackupScanner().scan([str(self.root)])
+        self.assertFalse(result.cancelled)
+        self.assertEqual(result.issues, [])
+        by_path = {Path(item.path): item for item in result.candidates}
+        self.assertEqual(set(by_path), {backup, simple, named})
+        sample = by_path[backup]
+        self.assertEqual(sample.kind, ItemKind.ZIP)
+        self.assertEqual(sample.size_bytes, 7 * 1024 * 1024)
+        self.assertEqual(sample.matched_rule, "位于备份目录 'backups' 内（按位置）")
+        self.assertEqual(
+            by_path[simple].matched_rule,
+            "位于 Simple Backups 目录 'simplebackups' 内（按位置）",
+        )
+        self.assertEqual(by_path[named].matched_rule, "文件名匹配备份规则 '*backup*'")
 
     def test_include_all_archives_restores_broad_old_behavior_as_an_explicit_option(self) -> None:
         files = [

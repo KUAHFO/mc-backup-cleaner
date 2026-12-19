@@ -26,6 +26,7 @@ EXPECTED_CANDIDATE_RELATIVE_PATHS = frozenset(
         "backup/假世界/2026.12.08_21-20-00#手动备份.tar.gz",
         "saves/假世界/世界_2026-12-07_12-00-00.zip",
         "downloads/old-backup.7z",
+        "versions/1.20.1FORGE/backups/2026-12-09_18-30-00.zip",
     }
 )
 
@@ -98,6 +99,12 @@ def create_demo_data(output: Path | str | None = None) -> Path:
     # 不在已知备份目录内，但名称含日期/时间：按名称规则成为候选。
     _write(mc / "saves" / "假世界" / "世界_2026-12-07_12-00-00.zip", 11 * 1024, 11)
     _write(mc / "downloads" / "old-backup.7z", 4 * 1024, 12)
+
+    # 版本隔离实例的游戏目录位于 versions/<实例名>：其中的 backups 同样应被找到。
+    instance = mc / "versions" / "1.20.1FORGE"
+    _write(instance / "backups" / "2026-12-09_18-30-00.zip", 10 * 1024, 17)
+    _write(instance / "1.20.1FORGE.jar", 2 * 1024, 18)
+    _write(instance / "普通版本文件.zip", 1024, 19)
 
     # 以下都是工作区假文件，用于确认默认不会列入普通模组/资源包/下载压缩包。
     _write(mc / "mods" / "普通模组包.zip", 1024, 13)

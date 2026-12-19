@@ -60,10 +60,11 @@ class BackupRulesTests(unittest.TestCase):
 
     def test_excluded_directory_names_are_case_insensitive_exact_names(self) -> None:
         rules = BackupRules()
-        for name in ("mods", "MODS", "resourcepacks", "shaderpacks", "datapacks", "libraries", "assets", "screenshots", "logs", "crash-reports", ".git", "versions", "cache", ".cache"):
+        for name in ("mods", "MODS", "resourcepacks", "shaderpacks", "datapacks", "libraries", "assets", "screenshots", "logs", "crash-reports", ".git", "cache", ".cache"):
             with self.subTest(name=name):
                 self.assertTrue(rules.is_excluded_directory(name))
-        for name in ("mods-backup", "maps", "myresourcepacks", "config", "saves", "backup-mods"):
+        # versions 可能是版本隔离游戏目录的父目录，绝不能整棵跳过。
+        for name in ("versions", "VERSIONS", "mods-backup", "maps", "myresourcepacks", "config", "saves", "backup-mods"):
             with self.subTest(name=name):
                 self.assertFalse(rules.is_excluded_directory(name))
 
@@ -198,7 +199,7 @@ class BackupRulesTests(unittest.TestCase):
         save_rules(config, rules)
         self.assertEqual(load_rules(config), rules)
         raw = json.loads(config.read_text(encoding="utf-8"))
-        self.assertEqual(raw["version"], 2)
+        self.assertEqual(raw["version"], 3)
         self.assertEqual(raw["folder_patterns"], ["我的备份", "backup-*"])
         self.assertEqual(raw["archive_name_patterns"], ["*manual*"])
         self.assertEqual(raw["backup_container_names"], ["backups", "my-backups"])
@@ -247,6 +248,24 @@ class BackupRulesTests(unittest.TestCase):
         self.assertEqual(rules.backup_container_names, DEFAULT_BACKUP_CONTAINER_NAMES)
         self.assertEqual(rules.excluded_directory_names, DEFAULT_EXCLUDED_DIRECTORY_NAMES)
         self.assertFalse(rules.include_all_archives)
+
+    def test_v2_config_migrates_the_bad_default_versions_exclusion(self) -> None:
+        raw = BackupRules().to_dict()
+        raw["version"] = 2
+        raw["excluded_directory_names"] = ["mods", "versions", "cache"]
+        migrated = BackupRules.from_dict(raw)
+        self.assertEqual(migrated.excluded_directory_names, ("mods", "cache"))
+        self.assertNotIn("versions", {name.casefold() for name in migrated.excluded_directory_names})
+        self.assertEqual(migrated.to_dict()["version"], 3)
+
+    def test_v3_config_preserves_an_explicit_versions_exclusion(self) -> None:
+        custom = BackupRules(
+            excluded_directory_names=("mods", "versions"),
+            include_all_archives=False,
+        )
+        loaded = BackupRules.from_dict(custom.to_dict())
+        self.assertEqual(loaded, custom)
+        self.assertTrue(loaded.is_excluded_directory("versions"))
 
     def test_from_dict_can_omit_sections_to_keep_defaults(self) -> None:
         rules = BackupRules.from_dict({"folder_patterns": ["仅此一个"]})

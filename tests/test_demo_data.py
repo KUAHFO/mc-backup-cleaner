@@ -52,7 +52,7 @@ class DemoDataTests(unittest.TestCase):
             for item in scan.candidates
         }
         self.assertEqual(set(by_rel), set(EXPECTED_CANDIDATE_RELATIVE_PATHS))
-        self.assertEqual(len(scan.candidates), 11)
+        self.assertEqual(len(scan.candidates), 12)
         # 已知容器本身、Bkups 回收区、普通模组/资源包/下载包都不能被列为候选。
         self.assertNotIn("backups", by_rel)
         self.assertNotIn("simplebackups", by_rel)
@@ -65,6 +65,7 @@ class DemoDataTests(unittest.TestCase):
             "一个模组的备份功能.zip",
             "World_2026-12-06_12-00-00.zip",
             "普通整合包.zip",
+            "普通版本文件.zip",
             "full.zip",
             "child-0001.zip",
             "backups.json",
@@ -102,6 +103,10 @@ class DemoDataTests(unittest.TestCase):
             "文件名符合日期/时间命名（按名称）",
         )
         self.assertIn("*backup*", by_rel["downloads/old-backup.7z"].matched_rule)
+        version_backup = by_rel["versions/1.20.1FORGE/backups/2026-12-09_18-30-00.zip"]
+        self.assertEqual(version_backup.size_bytes, 10 * 1024)
+        self.assertEqual(version_backup.matched_rule, "位于备份目录 'backups' 内（按位置）")
+        self.assertNotIn("1.20.1FORGE.jar", names)
         self.assertEqual(
             by_rel["backup/假世界/2026.12.08_21-20-00#手动备份.tar.gz"].kind.value,
             "archive",
