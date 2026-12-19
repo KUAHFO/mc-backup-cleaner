@@ -1,6 +1,6 @@
 # MC 备份清理器
 
-一个离线可用的 Windows 桌面小工具：先以**只读**方式列出 Minecraft 整合包可能留下的候选备份，让你看清名称、完整路径、类型、大小和时间；再由你自行勾选、逐项核对，并明确确认后才把所选候选**移到 Windows 回收站**。
+版本 `1.0.0`。一个离线可用的 Windows 桌面小工具：先以**只读**方式列出 Minecraft 整合包可能留下的候选备份，让你看清名称、完整路径、类型、大小和时间；再由你自行勾选、逐项核对，并明确确认后才把所选候选**移到 Windows 回收站**。
 
 > 所有结果都只是“候选备份”，不是绝对安全可删的结论。程序不会自动删除、不会清空回收站，也不提供可用的永久删除；移到回收站**不会立即释放磁盘空间**。
 
@@ -18,10 +18,13 @@
 - 只有当前完整扫描结果中的已勾选项可以进入计划。计划先做白名单与受保护路径校验；实际移动前再逐项复核路径、文件身份、时间和内容。移动在后台逐项进行，可在项与项之间取消；当前已交给 Windows 的一项会完成后停止。
 - 成功移动的项才从列表和勾选中移除；失败项、因取消未处理的项仍留在列表并保持勾选，报告逐项说明。结果不会使用“立即释放空间”之类的表述。
 - 普通用户权限运行，不请求管理员提权，不联网，不需要 API key 或第三方运行库。
+- 提供工作区假数据生成器和 PyInstaller 单文件、无控制台窗口的 exe 构建配置；生成物位于被忽略的 `dist/`。
 
 ## 运行
 
-要求：Windows 10/11（64 位）、Python 3.11 或更新版本，并带有 Tk 8.6。本次验证环境为 Windows 11（10.0.26100）、Python 3.13.0、Tk 8.6。程序没有第三方运行依赖，无需 `pip install`。
+**直接运行已构建的 exe：** 双击 [dist/MCBackupCleaner.exe](dist/MCBackupCleaner.exe)，或在终端执行 `.\dist\MCBackupCleaner.exe`。这是单文件、无控制台窗口的 64 位 Windows 程序，自带 Python/Tk 运行环境；可传 `--config .\my-rules.json` 指定规则文件。它在启动时会把运行时解包到当前用户可写的 `TEMP` 目录；若启动环境把 `TEMP`/`TMP` 指向不可写位置，PyInstaller 会提示无法创建临时目录。exe 未做代码签名，Windows SmartScreen 可能提示“未知发布者”；本次没有在另一台没有安装 Python 的全新 Windows 机器上验证。
+
+**从源码运行：** 要求 Windows 10/11（64 位）、Python 3.11 或更新版本，并带有 Tk 8.6。本次验证环境为 Windows 11（10.0.26100）、Python 3.13.0、Tk 8.6。程序没有第三方运行依赖，无需 `pip install`。
 
 在工作区根目录打开终端：
 
@@ -35,6 +38,25 @@ py -X utf8 -m mc_backup_cleaner
 py -X utf8 -m mc_backup_cleaner --config .\my-rules.json
 py -X utf8 -m mc_backup_cleaner --version
 ```
+
+## 用工作区假数据快速试用
+
+不需要、也不应该先拿真实备份试用。下面的脚本只会在项目根的 `demo-data/` 内生成假数据（该目录被 Git 忽略）；若目标非空则拒绝覆盖，若输出路径不在 `demo-data` 内则拒绝创建。
+
+```powershell
+py -X utf8 scripts/create_demo_data.py
+py -X utf8 -m mc_backup_cleaner --config .\demo-data\settings.json
+```
+
+随后点击“添加文件夹…”，选择 `demo-data\我的整合包`。应看到 5 项候选：
+
+- 名为 `backups` 的文件夹（递归大小包含内部数据和一个不作为独立候选重复列出的内部 zip）；
+- `backup-2026-01-01` 文件夹；
+- 大小为 `0 B` 的 `备份 空目录` 文件夹；
+- `整合包 稳定版.ZIP`（路径含中文和空格，是真实可读的假 ZIP）；
+- `旧版 整合包.7z`（仅按扩展名识别的假字节占位文件）。
+
+普通文件 `普通模组.jar`、`说明 文件.txt` 等不应成为候选。可自由勾选，再确认把假项移到 Windows 回收站试验；它们全部是工作区生成的假数据，关闭程序后可以安全清理整个 `demo-data/` 目录。
 
 ## 使用步骤
 
@@ -106,6 +128,33 @@ py -X utf8 -m mc_backup_cleaner --version
 
 可在界面编辑保存，也可用 `--config` 指向工作区测试规则文件。规则文件损坏或值非法时，程序在状态栏提示并**临时**使用默认规则，不会悄悄覆盖原文件；重新保存合法规则前不会写回。显式配置 `--config` 时，“保存并应用”只写该文件；未指定时才写默认的 `%APPDATA%\MCBackupCleaner\settings.json`。更改规则会清空旧结果和勾选。
 
+## 打包 exe
+
+仅打包开发时需要 PyInstaller；成品运行不需要联网或安装 Python。已验证的构建版本固定为 PyInstaller `6.22.3`（见 [requirements-build.txt](requirements-build.txt)）。以下是本次实际生成并核验 exe 的步骤，在工作区根目录的 PowerShell 中执行：
+
+```powershell
+# 1. 只把打包工具装进工作区 .tools\packages，不改系统 Python。
+py -m pip install --upgrade --target .tools\packages -r requirements-build.txt
+
+# 2. 本次让基础 Python 从工作区包目录加载 PyInstaller，然后使用提交的 spec 构建。
+$env:PYTHONPATH = (Resolve-Path .tools\packages).Path
+py -X utf8 -m PyInstaller --noconfirm --clean mc-backup-cleaner.spec
+```
+
+也可以使用脚本完成第 2 步（脚本会自行设置 `PYTHONPATH`，不会改系统环境变量；若本机 PowerShell 执行策略禁止直接运行脚本，可在子进程绕过，不修改系统策略）：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build_exe.ps1
+```
+
+说明：
+
+- 仅第 1 步需要网络下载 PyInstaller；可把依赖预先放入内部镜像。生成后的程序不联网。`.tools/`、`build/`、`dist/` 都被 Git 忽略。
+- 本次环境里用 `venv` 时其 Tk 运行时找不到 Tcl 库，PyInstaller 会警告 `tkinter installation is broken`；所以选定并验证的是上面的 **`--target .tools\packages` + 能正常启动 Tk 的基础 Python** 方式。若你的环境中 venv 内 `python -c "import tkinter; tkinter.Tk()"` 正常，可自行改用 venv 安装同一打包依赖并运行同一 spec，但该路径未在本次环境验证。
+- [mc-backup-cleaner.spec](mc-backup-cleaner.spec) 通过 [run_mc_backup_cleaner.py](run_mc_backup_cleaner.py) 构建单文件 `MCBackupCleaner.exe`（`console=False`，不弹黑框），打入 [assets/app.ico](assets/app.ico)，并嵌入 [packaging/version_info.txt](packaging/version_info.txt) 的版本资源（1.0.0）。
+- 产物是 `dist\MCBackupCleaner.exe`（本次为 11,615,488 字节，未签名）。`build/` 是 PyInstaller 中间文件，可删后重建；无需提交 `dist/`。本次未做安装器、自动更新或代码签名。
+- 本次构建后用普通用户启动核验：`--version` 退出码 0；主窗口标题为“MC 备份清理器 v1.0.0”、进程响应并正常关闭；在当前进程的 `PATH` 中移除 Python 后复测仍能启动，关闭后解包临时目录为空；构建警告仅涉及 POSIX 可选标准库。测试时把 `TEMP`/`TMP` 指向工作区 `.test-tmp/runtime-temp`，因为当前自动化环境的继承临时目录不允许 PyInstaller 建解包子目录；普通 Windows 用户的 TEMP 通常可写。未在 exe 内自动点选界面或执行真实回收站删除；那部分由源码同一套 Tk/服务测试及普通会话原生集成测试覆盖。
+
 ## 测试
 
 测试只使用工作区 `.test-tmp` 下运行时生成的假数据（小字节占位文件、名称匹配的目录和目录联接），临时目录由测试清理；不会读取真实 Minecraft 备份。
@@ -114,7 +163,7 @@ py -X utf8 -m mc_backup_cleaner --version
 py -X utf8 -m unittest discover -s tests -v
 ```
 
-默认套件包含 69 项测试：68 项纯逻辑、故障注入和真实 Tk 控件测试通过；1 项原生回收站集成测试默认跳过。覆盖范围：
+默认套件包含 75 项测试：74 项纯逻辑、故障注入、真实 Tk 控件、假数据生成和打包元数据测试通过；1 项原生回收站集成测试默认跳过。覆盖范围：
 
 - 默认/自定义规则、大小写、空目录、中文和空格路径、递归大小、创建/修改时间读取、未知时间显示；
 - 不跟随目录联接（扫描根目录内的联接不进入，备份文件夹内的联接不计入大小且保留目标）；
@@ -127,6 +176,7 @@ py -X utf8 -m unittest discover -s tests -v
 - 扫描后归档增长、被替换；文件夹新增文件、出现新联接、路径消失时，在调用后端前拒绝移动；
 - 确认窗口选择取消时不调用后端；确认后只移动勾选项并从列表/勾选移除；报告包含完整路径和结果；后台删除期间 UI 有心跳响应；关闭窗口只请求取消并保留窗口；
 - 原生回收站保护闸门：永久删除标志缺失时 `PreDeleteItem` 返回中止，不改变原文件。
+- 假数据生成器只写工作区 `demo-data`、非空目录不覆盖、生成内容均被扫描器按预期识别；版本资源、spec 关键选项、图标与构建脚本齐全。
 
 ### 可选：原生回收站集成测试
 
@@ -156,4 +206,7 @@ Remove-Item Env:MC_BACKUP_CLEANER_RECYCLE_INTEGRATION
 - [mc_backup_cleaner/deletion.py](mc_backup_cleaner/deletion.py)：白名单删除计划、移动前复核、批处理与取消。
 - [mc_backup_cleaner/recycle_bin.py](mc_backup_cleaner/recycle_bin.py)：仅回收站的 Windows `IFileOperation` 后端。
 - [mc_backup_cleaner/app.py](mc_backup_cleaner/app.py)：Tkinter 界面、确认窗口、后台任务队列。
+- [run_mc_backup_cleaner.py](run_mc_backup_cleaner.py)、[mc-backup-cleaner.spec](mc-backup-cleaner.spec)、[packaging/version_info.txt](packaging/version_info.txt)：打包入口、配置和版本资源。
+- [scripts/create_demo_data.py](scripts/create_demo_data.py)、[scripts/build_exe.ps1](scripts/build_exe.ps1)：工作区假数据生成器与打包脚本。
+- [assets/app.ico](assets/app.ico)、[requirements-build.txt](requirements-build.txt)：桌面图标和仅打包用的依赖清单。
 - [tests/](tests/)：自动化测试；测试临时文件位于被忽略的 `.test-tmp/`。
