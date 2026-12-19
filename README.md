@@ -252,6 +252,12 @@ Remove-Item Env:MC_BACKUP_CLEANER_RECYCLE_INTEGRATION
 - **失败或取消后项目还在吗？** 取消时已交给 Windows 的当前项完成；其余不开始。失败/未处理仍列出并保持勾选，实际以回收站和报告为准。
 - **会写日志或联网吗？** 不联网、不需要 API key。规则只在点击保存时写规则文件；添加/移除根目录时自动写本地 `app-state.json`；普通扫描不写文件；移到回收站只调用系统 API。`app-state.json` 只保存根目录，便于下次恢复。
 
+## 许可证
+
+本项目原创源码与文档采用 [MIT License](LICENSE)，版权归 KUAHFO 所有（2026）。你可以使用、复制、修改、合并、发布、分发、再许可和销售本软件的副本，但分发副本或重要部分时应保留版权声明和许可声明。软件按“原样”提供，不附带任何明示或暗示的担保，详见许可证全文。
+
+Release 中的打包 exe 还包含 Python、Tcl/Tk、PyInstaller 等第三方组件，这些组件遵循各自许可证；本项目的 MIT 许可不改变第三方组件的许可条款。
+
 ## 项目结构
 
 - [mc_backup_cleaner/rules.py](mc_backup_cleaner/rules.py)：默认严格规则、v3 规则文件读写、旧版本迁移兼容。

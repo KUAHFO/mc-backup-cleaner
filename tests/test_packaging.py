@@ -42,6 +42,15 @@ class PackagingMetadataTests(unittest.TestCase):
         # 记忆根目录的状态文件可能含个人路径，必须保持未跟踪。
         self.assertIn("app-state.json", gitignore)
 
+    def test_mit_license_is_present_and_linked_from_readme(self) -> None:
+        license_text = (PROJECT_ROOT / "LICENSE").read_text(encoding="utf-8")
+        self.assertTrue(license_text.startswith("MIT License\n"))
+        self.assertIn("Copyright (c) 2026 KUAHFO", license_text)
+        self.assertIn("Permission is hereby granted, free of charge", license_text)
+        self.assertIn('THE SOFTWARE IS PROVIDED "AS IS"', license_text)
+        readme = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn("[MIT License](LICENSE)", readme)
+
 
 if __name__ == "__main__":
     unittest.main()
