@@ -39,6 +39,7 @@ class BackupCandidate:
     root: str
     contains_links: bool = False
     file_id: tuple[int, int] | None = None
+    modpack: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -105,8 +105,10 @@ class DemoDataTests(unittest.TestCase):
         self.assertIn("*backup*", by_rel["downloads/old-backup.7z"].matched_rule)
         version_backup = by_rel["versions/1.20.1FORGE/backups/2026-12-09_18-30-00.zip"]
         self.assertEqual(version_backup.size_bytes, 10 * 1024)
+        self.assertEqual(version_backup.modpack, "1.20.1FORGE")
         self.assertEqual(version_backup.matched_rule, "位于备份目录 'backups' 内（按位置）")
         self.assertNotIn("1.20.1FORGE.jar", names)
+        self.assertIsNone(by_rel["backups/2026-12-19_19-00-00.zip"].modpack)
         self.assertEqual(
             by_rel["backup/假世界/2026.12.08_21-20-00#手动备份.tar.gz"].kind.value,
             "archive",

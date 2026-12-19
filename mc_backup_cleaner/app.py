@@ -37,6 +37,12 @@ from .rules import (
 )
 from .safety import RootRejected, normalize_scan_root
 from .scanner import BackupScanner
+from .state import (
+    StateError,
+    load_scan_roots,
+    save_scan_roots,
+    state_path_for_config,
+)
 from .view import (
     DEFAULT_SORT_LABEL,
     KIND_FILTER_LABELS,
@@ -48,6 +54,7 @@ from .view import (
     filter_candidates,
     format_candidate_size,
     format_local_time,
+    format_modpack,
     format_selection_summary,
     format_size,
     sort_candidates,
@@ -441,18 +448,26 @@ class BackupCleanerApp:
         *,
         rules: BackupRules | None = None,
         config_path: Path | str | None = None,
+        state_path: Path | str | None = None,
         startup_notice: str | None = None,
         scanner_factory: Callable[[BackupRules], BackupScanner] | None = None,
     ) -> None:
         self.root = root
         self.rules = rules or BackupRules()
         self.config_path = Path(config_path) if config_path is not None else None
+        if state_path is not None:
+            self.state_path: Path | None = Path(state_path)
+        elif self.config_path is not None:
+            self.state_path = state_path_for_config(self.config_path)
+        else:
+            self.state_path = None
+        self._state_notice: str | None = None
         self.startup_notice = startup_notice
         self.scanner_factory: Callable[[BackupRules], BackupScanner] = (
             scanner_factory or (lambda current_rules: BackupScanner(current_rules))
         )
 
-        self.roots: list[str] = []
+        self.roots: list[str] = self._load_remembered_roots()
         self.candidates: list[BackupCandidate] = []
         self.issues: list[ScanIssue] = []
         self.last_result: ScanResult | None = None
@@ -496,7 +511,7 @@ class BackupCleanerApp:
                 self.root.iconbitmap(default=str(icon_path))
             except tk.TclError:
                 pass
-        self.root.geometry("1420x900")
+        self.root.geometry("1480x900")
         self.root.minsize(1120, 740)
         self._configure_styles()
         self._build_ui()
@@ -506,11 +521,20 @@ class BackupCleanerApp:
         self._update_controls()
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self._poll_after_id = self.root.after(POLL_INTERVAL_MS, self._poll_queue)
+        startup_parts: list[str] = []
         if startup_notice:
-            self._set_status(
+            startup_parts.append(
                 f"读取规则文件失败，本次临时使用默认规则：{startup_notice}。"
                 "修正或重新保存规则前，自定义规则不会生效。"
             )
+        if self._state_notice:
+            startup_parts.append(self._state_notice)
+        if self.roots:
+            startup_parts.append(
+                f"已恢复上次的 {len(self.roots)} 个扫描根目录。不会自动扫描，请核对后点击“开始扫描（只读）”。"
+            )
+        if startup_parts:
+            self._set_status(" ".join(startup_parts))
         self.filter_var.trace_add("write", self._on_filter_changed)
 
     # ------------------------------------------------------------------ 样式与布局
@@ -724,7 +748,16 @@ class BackupCleanerApp:
         tree_wrap.grid(row=0, column=0, sticky="nsew")
         tree_wrap.columnconfigure(0, weight=1)
         tree_wrap.rowconfigure(0, weight=1)
-        columns = ("name", "path", "kind", "reason", "size", "created", "modified")
+        columns = (
+            "name",
+            "modpack",
+            "path",
+            "kind",
+            "reason",
+            "size",
+            "created",
+            "modified",
+        )
         self.tree = ttk.Treeview(
             tree_wrap,
             columns=columns,
@@ -738,21 +771,23 @@ class BackupCleanerApp:
         self.tree.configure(yscrollcommand=vsb.set, xscrollcommand=hsb.set)
         vsb.grid(row=0, column=1, sticky="ns")
         hsb.grid(row=1, column=0, sticky="ew")
-        self.tree.column("#0", width=48, minwidth=48, stretch=False, anchor="center")
+        self.tree.column("#0", width=44, minwidth=44, stretch=False, anchor="center")
         self.tree.heading("#0", text="选择")
-        self.tree.column("name", width=165, minwidth=120, stretch=False, anchor="w")
+        self.tree.column("name", width=155, minwidth=115, stretch=False, anchor="w")
         self.tree.heading("name", text="名称")
-        self.tree.column("path", width=300, minwidth=200, stretch=True, anchor="w")
+        self.tree.column("modpack", width=155, minwidth=130, stretch=False, anchor="w")
+        self.tree.heading("modpack", text="来源整合包")
+        self.tree.column("path", width=275, minwidth=190, stretch=True, anchor="w")
         self.tree.heading("path", text="完整路径")
-        self.tree.column("kind", width=132, minwidth=120, stretch=False, anchor="w")
+        self.tree.column("kind", width=125, minwidth=115, stretch=False, anchor="w")
         self.tree.heading("kind", text="候选类型")
-        self.tree.column("reason", width=270, minwidth=190, stretch=False, anchor="w")
+        self.tree.column("reason", width=250, minwidth=180, stretch=False, anchor="w")
         self.tree.heading("reason", text="命中依据")
-        self.tree.column("size", width=125, minwidth=115, stretch=False, anchor="e")
+        self.tree.column("size", width=120, minwidth=110, stretch=False, anchor="e")
         self.tree.heading("size", text="大小", command=lambda: self._on_heading("size"))
-        self.tree.column("created", width=148, minwidth=140, stretch=False, anchor="center")
+        self.tree.column("created", width=145, minwidth=138, stretch=False, anchor="center")
         self.tree.heading("created", text="创建时间", command=lambda: self._on_heading("created"))
-        self.tree.column("modified", width=148, minwidth=140, stretch=False, anchor="center")
+        self.tree.column("modified", width=145, minwidth=138, stretch=False, anchor="center")
         self.tree.heading("modified", text="修改时间（参考）")
         self.tree.tag_configure("checked", background="#e7f0ff")
         self.tree.bind("<Button-1>", self._on_tree_click)
@@ -823,6 +858,66 @@ class BackupCleanerApp:
     def _is_busy(self) -> bool:
         return self.scan_running or self.delete_running
 
+    def _root_conflict_message(
+        self, normalized: str, existing_roots: list[str]
+    ) -> str | None:
+        normalized_key = os.path.normcase(normalized)
+        for existing in existing_roots:
+            existing_key = os.path.normcase(existing)
+            if normalized_key == existing_key:
+                return f"该文件夹已在扫描根目录列表中：{existing}"
+            if normalized_key.startswith(existing_key + os.sep):
+                return f"该文件夹已包含在扫描根目录 {existing} 内，无需重复添加。"
+            if existing_key.startswith(normalized_key + os.sep):
+                return (
+                    f"现有根目录 {existing} 位于这个文件夹内；"
+                    "请先移除现有根目录，再添加更具体的文件夹。"
+                )
+        return None
+
+    def _load_remembered_roots(self) -> list[str]:
+        """启动时恢复上次的根目录；只校验路径，不扫描、不改写状态文件。"""
+
+        if self.state_path is None:
+            return []
+        try:
+            raw_roots = load_scan_roots(self.state_path)
+        except StateError as exc:
+            self._state_notice = (
+                f"读取已记忆的扫描根目录失败，本次从空列表开始：{exc}。"
+                "本次添加或移除根目录时会重写该文件。"
+            )
+            return []
+        accepted: list[str] = []
+        skipped = 0
+        for raw_root in raw_roots:
+            try:
+                normalized = normalize_scan_root(raw_root)
+            except RootRejected:
+                skipped += 1
+                continue
+            if self._root_conflict_message(normalized, accepted) is not None:
+                skipped += 1
+                continue
+            accepted.append(normalized)
+        if skipped:
+            self._state_notice = (
+                f"有 {skipped} 个已记忆的扫描根目录无法恢复（可能已被移动、删除或不再安全），已忽略；"
+                "请重新添加具体文件夹。"
+            )
+        return accepted
+
+    def _remember_roots(self) -> str | None:
+        """立即保存根目录列表；失败时返回提示文本，不影响本次会话使用。"""
+
+        if self.state_path is None:
+            return None
+        try:
+            save_scan_roots(self.state_path, self.roots)
+        except StateError as exc:
+            return str(exc)
+        return None
+
     def _refresh_roots_list(self) -> None:
         self.roots_listbox.delete(0, "end")
         for root in self.roots:
@@ -855,28 +950,20 @@ class BackupCleanerApp:
             message = str(exc)
             self._set_status(f"无法添加扫描根目录：{message}")
             return False, message
-        normalized_key = os.path.normcase(normalized)
-        for existing in self.roots:
-            existing_key = os.path.normcase(existing)
-            if normalized_key == existing_key:
-                message = f"该文件夹已在扫描根目录列表中：{existing}"
-                self._set_status(message)
-                return False, message
-            if normalized_key.startswith(existing_key + os.sep):
-                message = f"该文件夹已包含在扫描根目录 {existing} 内，无需重复添加。"
-                self._set_status(message)
-                return False, message
-            if existing_key.startswith(normalized_key + os.sep):
-                message = (
-                    f"现有根目录 {existing} 位于这个文件夹内；"
-                    "请先移除现有根目录，再添加更具体的文件夹。"
-                )
-                self._set_status(message)
-                return False, message
+        conflict = self._root_conflict_message(normalized, self.roots)
+        if conflict is not None:
+            self._set_status(conflict)
+            return False, conflict
         self.roots.append(normalized)
         self._refresh_roots_list()
         self._invalidate_results()
-        self._set_status(f"已添加扫描根目录：{normalized}。请点击“开始扫描（只读）”。")
+        message = f"已添加扫描根目录：{normalized}。请点击“开始扫描（只读）”。"
+        persist_error = self._remember_roots()
+        if persist_error is not None:
+            message += f" 但根目录记忆保存失败：{persist_error}（本次会话仍可使用）。"
+        else:
+            message += " 根目录已记住，下次打开会自动恢复。"
+        self._set_status(message)
         return True, ""
 
     def _remove_selected_root(self) -> None:
@@ -891,7 +978,13 @@ class BackupCleanerApp:
                 del self.roots[index]
         self._refresh_roots_list()
         self._invalidate_results()
-        self._set_status("已移除所选扫描根目录；之前的结果已清空，请重新扫描。")
+        message = "已移除所选扫描根目录；之前的结果已清空，请重新扫描。"
+        persist_error = self._remember_roots()
+        if persist_error is not None:
+            message += f" 根目录记忆保存失败：{persist_error}。"
+        else:
+            message += " 新的根目录列表已记住。"
+        self._set_status(message)
 
     def open_rules_dialog(self) -> None:
         if self._is_busy():
@@ -954,6 +1047,7 @@ class BackupCleanerApp:
                 text=CHECKED_GLYPH if checked else UNCHECKED_GLYPH,
                 values=(
                     item.name,
+                    format_modpack(item.modpack),
                     item.path,
                     item.kind.label,
                     item.matched_rule,

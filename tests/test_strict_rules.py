@@ -6,7 +6,7 @@ from pathlib import Path
 
 from mc_backup_cleaner.models import ItemKind
 from mc_backup_cleaner.rules import BackupRules
-from mc_backup_cleaner.scanner import BackupScanner
+from mc_backup_cleaner.scanner import BackupScanner, modpack_from_path
 
 from tests.support import cleanup_test_dir, make_test_dir
 
@@ -102,12 +102,38 @@ class StrictMinecraftRuleTests(unittest.TestCase):
         sample = by_path[backup]
         self.assertEqual(sample.kind, ItemKind.ZIP)
         self.assertEqual(sample.size_bytes, 7 * 1024 * 1024)
+        self.assertEqual(sample.modpack, "1.20.1FORGE")
         self.assertEqual(sample.matched_rule, "位于备份目录 'backups' 内（按位置）")
+        self.assertEqual(by_path[simple].modpack, "另一个实例")
+        self.assertEqual(by_path[named].modpack, "另一个实例")
         self.assertEqual(
             by_path[simple].matched_rule,
             "位于 Simple Backups 目录 'simplebackups' 内（按位置）",
         )
         self.assertEqual(by_path[named].matched_rule, "文件名匹配备份规则 '*backup*'")
+        # 直接选择版本实例目录或其 backups 目录作为根时，完整路径仍包含 versions/<名称>。
+        for narrower_root in (instance, instance / "backups"):
+            with self.subTest(narrower_root=narrower_root.name):
+                narrow = BackupScanner().scan([str(narrower_root)])
+                self.assertEqual([item.path for item in narrow.candidates], [str(backup)])
+                self.assertEqual(narrow.candidates[0].modpack, "1.20.1FORGE")
+
+    def test_modpack_attribution_only_uses_versions_child_directory_name(self) -> None:
+        self.assertEqual(
+            modpack_from_path(r"C:\Users\demo\AppData\Roaming\.minecraft\versions\1.20.1FORGE\backups\x.zip"),
+            "1.20.1FORGE",
+        )
+        self.assertEqual(
+            modpack_from_path(r"F:\假数据\versions\My Modpack 2026\backup\001.zip"),
+            "My Modpack 2026",
+        )
+        self.assertEqual(
+            modpack_from_path(r"F:\假数据\VERSIONS\另一个实例\simplebackups\x.zip"),
+            "另一个实例",
+        )
+        self.assertIsNone(modpack_from_path(r"F:\假数据\.minecraft\backups\2026-12-19_19-31-54.zip"))
+        self.assertIsNone(modpack_from_path(r"F:\假数据\myversions\foo\backups\x.zip"))
+        self.assertIsNone(modpack_from_path(r"F:\假数据\versions\x.zip"))
 
     def test_include_all_archives_restores_broad_old_behavior_as_an_explicit_option(self) -> None:
         files = [
