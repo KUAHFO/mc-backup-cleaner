@@ -1,4 +1,4 @@
-"""Tkinter 桌面界面：只读扫描、可筛选排序的候选列表与规则设置。"""
+"""Tkinter 桌面界面：只读扫描、候选列表、显式确认后移到 Windows 回收站。"""
 
 from __future__ import annotations
 
@@ -15,7 +15,17 @@ from tkinter import filedialog, messagebox, ttk
 from typing import Any
 
 from . import __version__
+from .deletion import (
+    DeletePlan,
+    DeleteRejected,
+    DeletionOutcome,
+    DeletionResult,
+    OutcomeStatus,
+    build_delete_plan,
+    move_to_recycle_bin,
+)
 from .models import BackupCandidate, ScanIssue, ScanResult
+from .recycle_bin import RecycleBackend, WindowsRecycleBin
 from .rules import (
     BackupRules,
     RuleError,
@@ -38,6 +48,7 @@ from .view import (
     format_candidate_size,
     format_local_time,
     format_selection_summary,
+    format_size,
     sort_candidates,
 )
 
@@ -146,6 +157,183 @@ class RuleEditorDialog(tk.Toplevel):
             messagebox.showerror("规则不合法", str(exc), parent=self)
 
 
+class DeleteConfirmationDialog(tk.Toplevel):
+    """显式确认窗口：列出数量、总大小和每项完整路径；默认焦点在取消。"""
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        plan: DeletePlan,
+        on_confirm: Callable[[DeletePlan], bool],
+    ) -> None:
+        super().__init__(parent)
+        self.title("确认移到回收站")
+        self.transient(parent)
+        self.resizable(True, True)
+        self.geometry("880x600")
+        self.minsize(720, 480)
+        self.plan = plan
+        self.on_confirm = on_confirm
+        self._done = False
+        self._build(parent)
+        self.protocol("WM_DELETE_WINDOW", self._cancel)
+        self.bind("<Escape>", lambda _event: self._cancel())
+        self.update_idletasks()
+        try:
+            x = parent.winfo_rootx() + max(25, (parent.winfo_width() - 880) // 2)
+            y = parent.winfo_rooty() + max(25, (parent.winfo_height() - 600) // 2)
+            self.geometry(f"880x600+{x}+{y}")
+        except tk.TclError:
+            pass
+        self.grab_set()
+        self.cancel_button.focus_set()
+
+    def _build(self, parent: tk.Misc) -> None:
+        family = "Microsoft YaHei UI"
+        frame = ttk.Frame(self, padding=(16, 14))
+        frame.pack(fill="both", expand=True)
+        frame.columnconfigure(0, weight=1)
+        frame.rowconfigure(1, weight=1)
+
+        header = tk.Frame(
+            frame, bg="#fff4d6", highlightbackground="#e3bd63", highlightthickness=1
+        )
+        header.grid(row=0, column=0, sticky="ew", pady=(0, 10))
+        header.columnconfigure(0, weight=1)
+        self.header_label = tk.Label(
+            header,
+            text=f"即将把已勾选的 {self.plan.count} 项候选备份移到 Windows 回收站",
+            bg="#fff4d6",
+            fg="#4a3300",
+            font=(family, 12, "bold"),
+            anchor="w",
+            justify="left",
+            padx=12,
+            pady=9,
+        )
+        self.header_label.grid(row=0, column=0, sticky="ew")
+
+        text_wrap = ttk.Frame(frame)
+        text_wrap.grid(row=1, column=0, sticky="nsew")
+        text_wrap.columnconfigure(0, weight=1)
+        text_wrap.rowconfigure(0, weight=1)
+        lines = []
+        for index, item in enumerate(self.plan.candidates, start=1):
+            lines.append(f"{index}. {item.path}")
+            lines.append(f"    {item.kind.label} · {format_candidate_size(item)}")
+        self.items_text = tk.Text(
+            text_wrap,
+            height=min(15, max(6, self.plan.count * 2 + 1)),
+            wrap="none",
+            relief="solid",
+            borderwidth=1,
+            highlightthickness=0,
+            bg="#fbfcfe",
+            fg="#111827",
+            padx=8,
+            pady=6,
+            font=(family, 10),
+            takefocus=False,
+        )
+        vertical = ttk.Scrollbar(text_wrap, orient="vertical", command=self.items_text.yview)
+        horizontal = ttk.Scrollbar(text_wrap, orient="horizontal", command=self.items_text.xview)
+        self.items_text.configure(yscrollcommand=vertical.set, xscrollcommand=horizontal.set)
+        self.items_text.grid(row=0, column=0, sticky="nsew")
+        vertical.grid(row=0, column=1, sticky="ns")
+        horizontal.grid(row=1, column=0, sticky="ew")
+        self.items_text.insert("1.0", "\n".join(lines))
+        self.items_text.configure(state="disabled")
+
+        self.summary_label = ttk.Label(
+            frame,
+            text=f"数量：{self.plan.count} 项    合计大小：{format_size(self.plan.total_bytes)}（按当前扫描结果）",
+            font=(family, 11, "bold"),
+        )
+        self.summary_label.grid(row=2, column=0, sticky="w", pady=(10, 5))
+        self.safety_label = ttk.Label(
+            frame,
+            text=(
+                "只会处理上面完整列出的已勾选项。移到回收站不会立即释放磁盘空间；"
+                "如需释放空间，请在核对回收站内容后自行决定是否清空。\n"
+                "本程序不会清空回收站，也不会自动执行永久删除。"
+            ),
+            justify="left",
+            wraplength=830,
+        )
+        self.safety_label.grid(row=3, column=0, sticky="w", pady=(0, 5))
+        self.permanent_var = tk.BooleanVar(value=False)
+        self.permanent_check = ttk.Checkbutton(
+            frame,
+            text="永久删除（本版禁用；回收站不可用时也不会改用永久删除）",
+            variable=self.permanent_var,
+            state="disabled",
+        )
+        self.permanent_check.grid(row=4, column=0, sticky="w", pady=(0, 6))
+
+        buttons = ttk.Frame(frame)
+        buttons.grid(row=5, column=0, sticky="e")
+        self.cancel_button = tk.Button(
+            buttons,
+            text="取消",
+            command=self._cancel,
+            relief="flat",
+            bd=0,
+            padx=20,
+            pady=7,
+            bg="#e2e8f0",
+            fg="#111827",
+            activebackground="#cbd5e1",
+            activeforeground="#111827",
+            font=(family, 10),
+            cursor="hand2",
+        )
+        self.cancel_button.grid(row=0, column=0, padx=(0, 8))
+        self.confirm_button = tk.Button(
+            buttons,
+            text=f"确认移到回收站（{self.plan.count} 项）",
+            command=self._confirm,
+            relief="flat",
+            bd=0,
+            padx=20,
+            pady=7,
+            bg="#b45309",
+            fg="white",
+            activebackground="#92400e",
+            activeforeground="white",
+            font=(family, 10, "bold"),
+            cursor="hand2",
+        )
+        self.confirm_button.grid(row=0, column=1)
+
+    def _cancel(self) -> None:
+        if self._done:
+            return
+        self._done = True
+        try:
+            self.grab_release()
+        except tk.TclError:
+            pass
+        self.destroy()
+
+    def _confirm(self) -> None:
+        if self._done:
+            return
+        self._done = True
+        try:
+            self.grab_release()
+        except tk.TclError:
+            pass
+        accepted = self.on_confirm(self.plan)
+        if accepted is False:
+            self._done = False
+            try:
+                self.grab_set()
+            except tk.TclError:
+                pass
+            return
+        self.destroy()
+
+
 class BackupCleanerApp:
     """主窗口控制器；后台线程只通过队列与界面通信，不直接调用 Tk。"""
 
@@ -183,6 +371,17 @@ class BackupCleanerApp:
         self._poll_after_id: str | None = None
         self._closing = False
         self._rules_dialog: RuleEditorDialog | None = None
+        self.delete_running = False
+        self.delete_cancel_requested = False
+        self._delete_cancel_event: threading.Event | None = None
+        self._delete_token = 0
+        self._delete_plan: DeletePlan | None = None
+        self._delete_outcomes: list[DeletionOutcome] = []
+        self._delete_dialog: DeleteConfirmationDialog | None = None
+        self.last_deletion_result: DeletionResult | None = None
+        self.recycle_backend_factory: Callable[[], RecycleBackend] = (
+            lambda: WindowsRecycleBin()
+        )
 
         self.filter_var = tk.StringVar()
         self.kind_var = tk.StringVar(value=KIND_FILTER_LABELS["all"])
@@ -330,8 +529,8 @@ class BackupCleanerApp:
         self.scan_button.grid(row=0, column=0, sticky="w")
         self.cancel_button = tk.Button(
             actions,
-            text="取消扫描",
-            command=self.cancel_scan,
+            text="取消扫描 / 操作",
+            command=self.cancel_operation,
             bg="#e2e8f0",
             fg="#111827",
             activebackground="#cbd5e1",
@@ -347,14 +546,31 @@ class BackupCleanerApp:
         self.cancel_button.grid(row=0, column=1, sticky="w", padx=(8, 0))
         self.progress = ttk.Progressbar(actions, mode="indeterminate", length=190)
         self.progress.grid(row=0, column=2, sticky="w", padx=(16, 0))
+        self.delete_button = tk.Button(
+            actions,
+            text="移到回收站…",
+            command=self.request_delete,
+            bg="#b45309",
+            fg="white",
+            activebackground="#92400e",
+            activeforeground="white",
+            disabledforeground="#f3e0c4",
+            relief="flat",
+            bd=0,
+            padx=16,
+            pady=7,
+            cursor="hand2",
+            font=(family, 10, "bold"),
+        )
+        self.delete_button.grid(row=0, column=3, sticky="w", padx=(16, 0))
         self.rules_button = ttk.Button(
             actions, text="识别规则设置…", command=self.open_rules_dialog
         )
-        self.rules_button.grid(row=0, column=3, sticky="w", padx=(16, 0))
-        ttk.Label(actions, text="只读扫描 · 可随时取消 · 普通用户权限", foreground="#4b5563").grid(
-            row=0, column=4, sticky="e", padx=(16, 0)
+        self.rules_button.grid(row=0, column=4, sticky="w", padx=(16, 0))
+        ttk.Label(actions, text="普通用户权限 · 离线可用", foreground="#4b5563").grid(
+            row=0, column=5, sticky="e", padx=(16, 0)
         )
-        actions.columnconfigure(4, weight=1)
+        actions.columnconfigure(5, weight=1)
 
         # 4) 筛选、排序与勾选
         options = ttk.LabelFrame(outer, text="2. 筛选、排序与勾选（默认创建时间新 → 旧）", padding=(10, 7))
@@ -447,10 +663,10 @@ class BackupCleanerApp:
             row=0, column=1, sticky="e", pady=(6, 0)
         )
 
-        # 6) 问题报告
+        # 6) 问题与操作报告
         issues_box = ttk.LabelFrame(
             outer,
-            text="扫描问题报告（权限不足、路径消失、跳过的链接/联接等；有问题时其余路径仍会继续扫描）",
+            text="问题与操作报告（扫描问题；以及移到回收站的结果）",
             padding=(8, 4),
         )
         issues_box.grid(row=5, column=0, sticky="ew", pady=(0, 7))
@@ -498,13 +714,16 @@ class BackupCleanerApp:
     def _set_status(self, text: str) -> None:
         self.status_var.set(text)
 
+    def _is_busy(self) -> bool:
+        return self.scan_running or self.delete_running
+
     def _refresh_roots_list(self) -> None:
         self.roots_listbox.delete(0, "end")
         for root in self.roots:
             self.roots_listbox.insert("end", root)
 
     def _choose_root(self) -> None:
-        if self.scan_running:
+        if self._is_busy():
             return
         chosen = filedialog.askdirectory(
             parent=self.root,
@@ -520,8 +739,8 @@ class BackupCleanerApp:
     def add_root(self, raw_path: str) -> tuple[bool, str]:
         """添加一个扫描根目录；供文件夹选择器及界面测试使用。"""
 
-        if self.scan_running:
-            message = "扫描进行中，暂时不能修改扫描根目录。"
+        if self._is_busy():
+            message = "扫描或回收站操作进行中，暂时不能修改扫描根目录。"
             self._set_status(message)
             return False, message
         try:
@@ -555,7 +774,7 @@ class BackupCleanerApp:
         return True, ""
 
     def _remove_selected_root(self) -> None:
-        if self.scan_running:
+        if self._is_busy():
             return
         indices = list(self.roots_listbox.curselection())
         if not indices:
@@ -569,7 +788,7 @@ class BackupCleanerApp:
         self._set_status("已移除所选扫描根目录；之前的结果已清空，请重新扫描。")
 
     def open_rules_dialog(self) -> None:
-        if self.scan_running:
+        if self._is_busy():
             return
         if self._rules_dialog is not None and self._rules_dialog.winfo_exists():
             self._rules_dialog.lift()
@@ -594,6 +813,8 @@ class BackupCleanerApp:
         self.candidates = []
         self.issues = []
         self.last_result = None
+        self.last_deletion_result = None
+        self._delete_outcomes = []
         self.selection.clear()
         self._visible = []
         self._scanned_so_far = 0
@@ -700,7 +921,7 @@ class BackupCleanerApp:
         return None
 
     def _on_tree_space(self, _event: tk.Event | None = None) -> str:
-        if self.scan_running:
+        if self._is_busy():
             return "break"
         iid = self.tree.focus()
         if not iid:
@@ -711,7 +932,7 @@ class BackupCleanerApp:
         return "break"
 
     def _toggle_iid(self, iid: str) -> None:
-        if self.scan_running:
+        if self._is_busy():
             return
         path = self._visible_by_iid.get(iid)
         if path is None:
@@ -737,40 +958,65 @@ class BackupCleanerApp:
                 return
 
     def _check_visible(self) -> None:
-        if self.scan_running:
+        if self._is_busy():
             return
         self.selection.check_paths(item.path for item in self._visible)
         self._refresh_view()
 
     def _clear_checks(self) -> None:
-        if self.scan_running:
+        if self._is_busy():
             return
         self.selection.clear()
         self._refresh_view()
 
     def _update_controls(self) -> None:
         scanning = self.scan_running
-        self.scan_button.configure(state="disabled" if scanning else "normal")
+        deleting = self.delete_running
+        busy = scanning or deleting
+        self.scan_button.configure(state="disabled" if busy else "normal")
         self.cancel_button.configure(
-            state="normal" if scanning and not self.scan_cancel_requested else "disabled"
+            state=(
+                "normal"
+                if (scanning and not self.scan_cancel_requested)
+                or (deleting and not self.delete_cancel_requested)
+                else "disabled"
+            )
         )
         for widget in (self.add_root_button, self.remove_root_button, self.rules_button):
-            widget.state(["disabled"] if scanning else ["!disabled"])
-        if not scanning and not self.roots:
+            widget.state(["disabled"] if busy else ["!disabled"])
+        if not busy and not self.roots:
             self.remove_root_button.state(["disabled"])
-        can_check = bool(self._visible) and not scanning
+        can_delete = (
+            not busy
+            and self.last_result is not None
+            and self.last_result.usable_for_deletion
+            and len(self.selection) > 0
+        )
+        self.delete_button.configure(state="normal" if can_delete else "disabled")
+        can_check = bool(self._visible) and not busy
         has_checked = len(self.selection) > 0
         self.check_visible_button.state(["!disabled"] if can_check else ["disabled"])
-        self.clear_checks_button.state(["!disabled"] if has_checked and not scanning else ["disabled"])
+        self.clear_checks_button.state(["!disabled"] if has_checked and not busy else ["disabled"])
+        self.filter_entry.configure(state="disabled" if deleting else "normal")
+        self.kind_combo.configure(state="disabled" if deleting else "readonly")
+        self.sort_combo.configure(state="disabled" if deleting else "readonly")
 
     def _show_issues(self) -> None:
         if not hasattr(self, "issues_text"):
             return
+        lines: list[str] = []
         if self.issues:
-            lines: list[str] = []
             for issue in self.issues:
                 label = ISSUE_LABELS.get(issue.code, issue.code)
                 lines.append(f"[{label}] {issue.path}\n    {issue.detail}")
+        if self.last_deletion_result is not None:
+            if lines:
+                lines.append("")
+            lines.append("最近一次移到回收站的结果：")
+            for outcome in self.last_deletion_result.outcomes:
+                lines.append(f"[{outcome.status.label}] {outcome.candidate.path}")
+                lines.append(f"    {outcome.detail}")
+        if lines:
             content = "\n".join(lines)
         elif self.last_result is not None:
             content = "本次扫描没有报告访问问题。请仍自行核对候选备份，程序不会判断其内容是否重要。"
@@ -783,7 +1029,7 @@ class BackupCleanerApp:
 
     # ------------------------------------------------------------------ 后台扫描
     def start_scan(self) -> None:
-        if self.scan_running:
+        if self._is_busy():
             return
         if not self.roots:
             self._set_status(
@@ -800,10 +1046,13 @@ class BackupCleanerApp:
         self.candidates = []
         self.issues = []
         self.last_result = None
+        self.last_deletion_result = None
+        self._delete_outcomes = []
         self.selection.clear()
         self._visible = []
         self._refresh_view()
         self._show_issues()
+        self.progress.configure(mode="indeterminate", maximum=100, value=0)
         self.progress.start(12)
         self.status_var.set("正在只读扫描… 已检查 0 个路径。不会跟随链接；可随时点击“取消扫描”。")
         self._update_controls()
@@ -845,16 +1094,198 @@ class BackupCleanerApp:
         self._set_status("正在取消扫描，等待当前读取操作返回；取消前已找到的项会作为不完整结果保留。")
         self._update_controls()
 
+    # ------------------------------------------------------------------ 回收站操作
+    def cancel_operation(self) -> None:
+        if self.scan_running:
+            self.cancel_scan()
+        elif self.delete_running:
+            self.cancel_delete()
+
+    def cancel_delete(self) -> None:
+        if not self.delete_running or self._delete_cancel_event is None or self.delete_cancel_requested:
+            return
+        self.delete_cancel_requested = True
+        self._delete_cancel_event.set()
+        self._set_status(
+            "正在取消回收站操作：当前正在移动的一项会由 Windows 完成；"
+            "尚未开始的项不会处理，完成后显示详细结果。"
+        )
+        self._update_controls()
+
+    def request_delete(self) -> None:
+        """由“移到回收站…”触发：先复核白名单，再显示逐项确认窗口。"""
+
+        if self._is_busy():
+            return
+        try:
+            selected_paths = [item.path for item in self.selection.selected(self.candidates)]
+            plan = build_delete_plan(self.last_result, selected_paths)
+        except DeleteRejected as exc:
+            self._set_status(f"无法移到回收站：{exc}")
+            messagebox.showwarning("无法移到回收站", str(exc), parent=self.root)
+            return
+        if self._delete_dialog is not None and self._delete_dialog.winfo_exists():
+            self._delete_dialog.lift()
+            return
+        self._delete_plan = plan
+        self._delete_dialog = DeleteConfirmationDialog(
+            self.root, plan, self._on_delete_confirmed
+        )
+
+    def _on_delete_confirmed(self, plan: DeletePlan) -> bool:
+        if self._is_busy():
+            self._set_status("另一项操作仍在进行，未开始回收站移动。")
+            return False
+        if self.last_result is None or not self.last_result.usable_for_deletion:
+            self._set_status("当前扫描结果已失效或未完成，请重新扫描后再选择。")
+            return False
+        current_paths = [item.path for item in self.selection.selected(self.candidates)]
+        if current_paths != [item.path for item in plan.candidates]:
+            self._set_status("勾选内容已变化，请关闭确认窗口后重新核对已勾选项。")
+            return False
+        self._delete_dialog = None
+        self._delete_plan = plan
+        self._delete_token += 1
+        token = self._delete_token
+        cancel_event = threading.Event()
+        self._delete_cancel_event = cancel_event
+        self.delete_running = True
+        self.delete_cancel_requested = False
+        self._delete_outcomes = []
+        self.last_deletion_result = None
+        try:
+            self.progress.stop()
+        except tk.TclError:
+            pass
+        self.progress.configure(mode="determinate", maximum=max(1, plan.count), value=0)
+        self._set_status(
+            f"正在逐项复核并移到 Windows 回收站… 0/{plan.count} 项已处理。"
+            "不会立即释放磁盘空间；可点击取消，当前正在移动的一项会完成后停止。"
+        )
+        self._show_issues()
+        self._update_controls()
+        thread = threading.Thread(
+            target=self._delete_worker,
+            args=(token, plan, cancel_event),
+            name=f"mc-backup-recycle-{token}",
+            daemon=True,
+        )
+        thread.start()
+        return True
+
+    def _delete_worker(
+        self, token: int, plan: DeletePlan, cancel_event: threading.Event
+    ) -> None:
+        try:
+            backend = self.recycle_backend_factory()
+            result = move_to_recycle_bin(
+                plan,
+                cancel_event=cancel_event,
+                backend=backend,
+                on_outcome=lambda outcome: self._queue.put(
+                    ("delete_outcome", token, outcome)
+                ),
+            )
+            self._queue.put(("delete_done", token, result))
+        except Exception as exc:
+            self._queue.put(("delete_error", token, f"{type(exc).__name__}: {exc}"))
+
+    def _end_delete_ui(self) -> None:
+        self.delete_running = False
+        self.delete_cancel_requested = False
+        self._delete_cancel_event = None
+        try:
+            self.progress.stop()
+        except tk.TclError:
+            pass
+
+    def _apply_deletion_result(self, result: DeletionResult) -> None:
+        """只把后端确认成功的项从当前扫描结果与勾选中移除。"""
+
+        self.last_deletion_result = result
+        moved_paths = {
+            outcome.candidate.path
+            for outcome in result.outcomes
+            if outcome.status is OutcomeStatus.MOVED
+        }
+        for path in moved_paths:
+            self.selection.set(path, False)
+        remaining = [item for item in self.candidates if item.path not in moved_paths]
+        old_result = self.last_result
+        if old_result is not None:
+            self.last_result = ScanResult(
+                roots=old_result.roots,
+                candidates=remaining,
+                issues=old_result.issues,
+                cancelled=old_result.cancelled,
+                scanned_entries=old_result.scanned_entries,
+                completed=old_result.completed,
+            )
+        self.candidates = remaining
+        self._refresh_view()
+        self._show_issues()
+
+    def _finish_delete(self, result: DeletionResult) -> None:
+        self._end_delete_ui()
+        self._apply_deletion_result(result)
+        moved = result.moved_count
+        failed = result.failed_count
+        not_attempted = result.not_attempted_count
+        if result.cancelled:
+            self._set_status(
+                f"操作已取消：已将 {moved} 项移到 Windows 回收站，{failed} 项失败，"
+                f"{not_attempted} 项未处理。失败和未处理项仍在列表中；不会立即释放磁盘空间。"
+            )
+        elif failed:
+            self._set_status(
+                f"移到回收站完成：成功 {moved} 项，失败 {failed} 项。"
+                "失败项仍在列表中，请查看下方报告；不会立即释放磁盘空间。"
+            )
+        else:
+            self._set_status(
+                f"已将 {moved} 项候选备份移到 Windows 回收站。它们没有立即释放磁盘空间；"
+                "确认无需还原后，你可以在资源管理器中自行清空回收站。"
+            )
+        self._update_controls()
+
+    def _fail_delete(self, message: str) -> None:
+        was_cancelled = self.delete_cancel_requested
+        self._end_delete_ui()
+        plan = self._delete_plan
+        observed = {outcome.candidate.path for outcome in self._delete_outcomes}
+        outcomes = list(self._delete_outcomes)
+        if plan is not None:
+            for candidate in plan.candidates:
+                if candidate.path not in observed:
+                    outcomes.append(
+                        DeletionOutcome(
+                            candidate,
+                            OutcomeStatus.FAILED,
+                            f"操作异常终止，无法确认此项是否移动：{message}。请同时检查原路径和回收站。",
+                        )
+                    )
+        self._apply_deletion_result(
+            DeletionResult(outcomes=outcomes, cancelled=was_cancelled)
+        )
+        self._set_status(
+            f"回收站操作出现错误：{message}。请查看下方报告并人工核对；"
+            "未确认成功的项仍保留在列表中。"
+        )
+        self._update_controls()
+
     def _poll_queue(self) -> None:
         if self._closing:
             return
         candidates_changed = False
         issues_changed = False
+        deletion_report_changed = False
         try:
             while True:
                 message = self._queue.get_nowait()
                 kind, token, *payload = message
                 if kind.startswith("scan_") and token != self._scan_token:
+                    continue
+                if kind.startswith("delete_") and token != self._delete_token:
                     continue
                 if kind == "scan_candidate":
                     if self.scan_running:
@@ -877,16 +1308,53 @@ class BackupCleanerApp:
                         self._fail_scan(str(payload[0]))
                         candidates_changed = False
                         issues_changed = False
+                elif kind == "delete_outcome":
+                    if self.delete_running:
+                        outcome: DeletionOutcome = payload[0]
+                        self._delete_outcomes.append(outcome)
+                        deletion_report_changed = True
+                        completed = sum(
+                            1
+                            for item in self._delete_outcomes
+                            if item.status
+                            in {OutcomeStatus.MOVED, OutcomeStatus.FAILED}
+                        )
+                        if self._delete_plan is not None:
+                            self.progress.configure(value=completed)
+                elif kind == "delete_done":
+                    if self.delete_running:
+                        self._finish_delete(payload[0])
+                        candidates_changed = False
+                        issues_changed = False
+                        deletion_report_changed = False
+                elif kind == "delete_error":
+                    if self.delete_running:
+                        self._fail_delete(str(payload[0]))
+                        candidates_changed = False
+                        issues_changed = False
+                        deletion_report_changed = False
         except queue.Empty:
             pass
         if candidates_changed:
             self._refresh_view()
         if issues_changed:
             self._show_issues()
+        if deletion_report_changed:
+            self._show_issues()
         if self.scan_running and not self.scan_cancel_requested:
             self._set_status(
                 f"正在只读扫描… 已检查 {self._scanned_so_far} 个路径，"
                 f"暂发现 {len(self.candidates)} 项候选备份。扫描只读，可随时取消。"
+            )
+        elif self.delete_running and not self.delete_cancel_requested and self._delete_plan is not None:
+            completed = sum(
+                1
+                for item in self._delete_outcomes
+                if item.status in {OutcomeStatus.MOVED, OutcomeStatus.FAILED}
+            )
+            self._set_status(
+                f"正在复核并移到 Windows 回收站… {completed}/{self._delete_plan.count} 项已处理。"
+                "不会立即释放磁盘空间；可点击取消，当前正在移动的一项会完成后停止。"
             )
         if not self._closing:
             self._poll_after_id = self.root.after(POLL_INTERVAL_MS, self._poll_queue)
@@ -933,7 +1401,10 @@ class BackupCleanerApp:
         issue = ScanIssue(path="", code="scan_error", detail=message)
         self.issues.append(issue)
         self.last_result = ScanResult(
-            roots=tuple(self.roots), candidates=list(self.candidates), issues=list(self.issues)
+            roots=tuple(self.roots),
+            candidates=list(self.candidates),
+            issues=list(self.issues),
+            completed=False,
         )
         self._show_issues()
         self._refresh_view()
@@ -943,6 +1414,15 @@ class BackupCleanerApp:
 
     # ------------------------------------------------------------------ 退出
     def _on_close(self) -> None:
+        if self.delete_running:
+            self.cancel_delete()
+            return
+        if self._delete_dialog is not None:
+            try:
+                if self._delete_dialog.winfo_exists():
+                    self._delete_dialog._cancel()
+            except tk.TclError:
+                pass
         self._closing = True
         if self._scan_cancel_event is not None:
             self._scan_cancel_event.set()

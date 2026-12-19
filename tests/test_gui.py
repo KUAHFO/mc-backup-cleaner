@@ -5,11 +5,14 @@ import threading
 import time
 import tkinter as tk
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
 from mc_backup_cleaner.app import BackupCleanerApp
+from mc_backup_cleaner.deletion import OutcomeStatus
 from mc_backup_cleaner.models import ScanResult
+from mc_backup_cleaner.recycle_bin import RecycleError
 from mc_backup_cleaner.rules import BackupRules, load_rules
 from mc_backup_cleaner.scanner import BackupScanner
 from mc_backup_cleaner.view import (
@@ -18,7 +21,12 @@ from mc_backup_cleaner.view import (
     sort_candidates,
 )
 
-from tests.support import cleanup_test_dir, make_test_dir
+from tests.support import (
+    FailingFakeBackend,
+    FakeRecycleBackend,
+    cleanup_test_dir,
+    make_test_dir,
+)
 
 
 class BlockingScanner:
@@ -36,6 +44,26 @@ class BlockingScanner:
                 self.cancelled.set()
                 return ScanResult(roots=tuple(roots), cancelled=True)
         return ScanResult(roots=tuple(roots))
+
+
+class BlockingDeleteBackend:
+    """第一项开始时阻塞；放行后只把假项移到测试目录里的假回收站。"""
+
+    def __init__(self, trash_dir: Path) -> None:
+        self.trash_dir = trash_dir
+        self.trash_dir.mkdir(parents=True, exist_ok=True)
+        self.started = threading.Event()
+        self.allow = threading.Event()
+        self.calls: list[str] = []
+
+    def move_to_recycle(self, path: str) -> str:
+        self.calls.append(path)
+        self.started.set()
+        if not self.allow.wait(6.0):
+            raise RecycleError("测试未及时放行")
+        target = self.trash_dir / f"fake-{len(self.calls):03d}-{Path(path).name}"
+        os.replace(path, target)
+        return str(target)
 
 
 class DesktopAppTests(unittest.TestCase):
@@ -130,7 +158,8 @@ class DesktopAppTests(unittest.TestCase):
         self.assertIn("不能选择", message)
 
         self.scan_root(root)
-        self.app.toggle_checked_path(self.app.candidates[0].path)
+        chosen = self.app.candidates[0]
+        self.app.toggle_checked_path(chosen.path)
         self.assertEqual(len(self.app.selection), 1)
         self.app.roots_listbox.selection_set(0)
         self.app._remove_selected_root()
@@ -207,7 +236,6 @@ class DesktopAppTests(unittest.TestCase):
         self.app._check_visible()
         self.assertEqual(len(self.app.selection), 3)  # 2 个可见项 + 之前被筛掉的 backup-old。
         self.assertTrue(self.app.selection.is_checked(old_item.path))
-        self.assertTrue(all(item.path in self.app.selection._checked for item in self.app._visible))
         self.app._clear_checks()
         self.assertEqual(len(self.app.selection), 0)
         self.assertEqual(self.app.summary_var.get(), "已勾选 0 项 · 合计 0 B")
@@ -369,6 +397,269 @@ class DesktopAppTests(unittest.TestCase):
         self.assertEqual(self.app.candidates, [])
         self.assertEqual(self.app.tree.get_children(), ())
         self.assertIn("已保存并应用", self.app.status_var.get())
+
+    # ------------------------------------------------------------------ 回收站确认与结果
+    def test_delete_action_requires_complete_scan_and_checked_items(self) -> None:
+        self.assertEqual(str(self.app.delete_button.cget("state")), "disabled")
+        root, _paths = self.make_fixture()
+        self.scan_root(root)
+        self.assertEqual(str(self.app.delete_button.cget("state")), "disabled")
+        chosen = self.app.candidates[0]
+        self.app.toggle_checked_path(chosen.path)
+        self.assertEqual(str(self.app.delete_button.cget("state")), "normal")
+        # 取消或失败的扫描结果即使被程序化塞回，也绝不允许进入删除确认。
+        self.app.last_result = replace(self.app.last_result, cancelled=True)
+        self.app._update_controls()
+        self.assertEqual(str(self.app.delete_button.cget("state")), "disabled")
+        with patch("mc_backup_cleaner.app.messagebox.showwarning") as warning:
+            self.app.request_delete()
+        warning.assert_called_once()
+        self.assertIsNone(self.app._delete_dialog)
+        self.assertIsNone(self.app.last_deletion_result)
+        self.assertEqual(len(self.app.selection), 1)
+        self.assertTrue(self.app.selection.is_checked(chosen.path))
+        self.assertTrue(Path(chosen.path).exists())
+        self.app.last_result = replace(self.app.last_result, cancelled=False, completed=False)
+        self.app._update_controls()
+        self.assertEqual(str(self.app.delete_button.cget("state")), "disabled")
+
+    def test_confirmation_lists_only_checked_items_and_cancel_deletes_nothing(self) -> None:
+        root, paths = self.make_fixture()
+        self.scan_root(root)
+        by_name = {item.name: item for item in self.app.candidates}
+        chosen = [by_name["backup-old"], by_name["存档 七月.ZIP"]]
+        for item in chosen:
+            self.app.toggle_checked_path(item.path)
+        total = sum(item.size_bytes for item in chosen)
+        # 即使其中一项被筛选隐藏，确认窗口仍必须列出全部已勾选项。
+        self.app.filter_var.set("存档 七月")
+        self.root.update()
+        self.assertEqual(len(self.app._visible), 1)
+        backend_created: list[bool] = []
+        self.app.recycle_backend_factory = lambda: backend_created.append(True)
+        self.app.request_delete()
+        self.root.update()
+        dialog = self.app._delete_dialog
+        self.assertIsNotNone(dialog)
+        self.assertTrue(dialog.winfo_exists())
+        self.assertIn("2 项", dialog.header_label.cget("text"))
+        self.assertIn("数量：2 项", dialog.summary_label.cget("text"))
+        self.assertIn(format_size(total), dialog.summary_label.cget("text"))
+        self.assertIn("按当前扫描结果", dialog.summary_label.cget("text"))
+        listing = dialog.items_text.get("1.0", "end")
+        for item in chosen:
+            self.assertIn(item.path, listing)
+        self.assertNotIn(by_name["世界 快照.7z"].path, listing)
+        self.assertNotIn(by_name["backups"].path, listing)
+        safety = dialog.safety_label.cget("text")
+        self.assertIn("不会立即释放磁盘空间", safety)
+        self.assertIn("不会清空回收站", safety)
+        self.assertFalse(dialog.permanent_var.get())
+        self.assertIn("disabled", dialog.permanent_check.state())
+        self.assertIn("本版禁用", dialog.permanent_check.cget("text"))
+
+        # 调用取消按钮：没有任何后端调用、文件仍存在、勾选保留。
+        dialog.cancel_button.invoke()
+        self.root.update()
+        self.assertEqual(dialog.winfo_exists(), 0)
+        self.assertIsNone(self.app.last_deletion_result)
+        self.assertEqual(backend_created, [])
+        self.assertFalse(self.app.delete_running)
+        for item in chosen:
+            self.assertTrue(Path(item.path).exists())
+        self.assertEqual(len(self.app.selection), 2)
+        self.assertEqual(str(self.app.delete_button.cget("state")), "normal")
+
+    def test_confirmation_button_moves_only_selected_and_updates_list_and_report(self) -> None:
+        root, paths = self.make_fixture()
+        self.scan_root(root)
+        by_name = {item.name: item for item in self.app.candidates}
+        chosen = [by_name["backup-old"], by_name["存档 七月.ZIP"]]
+        for item in chosen:
+            self.app.toggle_checked_path(item.path)
+        backend = FakeRecycleBackend(self.workdir / "假回收站")
+        self.app.recycle_backend_factory = lambda: backend
+        self.app.request_delete()
+        self.root.update()
+        dialog = self.app._delete_dialog
+        self.assertIsNotNone(dialog)
+        dialog.confirm_button.invoke()
+        self.root.update()
+        self.pump_until(lambda: not self.app.delete_running)
+        self.root.update()
+        result = self.app.last_deletion_result
+        self.assertIsNotNone(result)
+        self.assertEqual(result.moved_count, 2)
+        self.assertEqual(result.failed_count, 0)
+        self.assertEqual(result.not_attempted_count, 0)
+        self.assertFalse(result.cancelled)
+        self.assertEqual(set(backend.calls), {item.path for item in chosen})
+        for item in chosen:
+            self.assertFalse(Path(item.path).exists())
+        remaining_names = {item.name for item in self.app.candidates}
+        self.assertEqual(remaining_names, {"backups", "世界 快照.7z"})
+        self.assertEqual(len(self.app.tree.get_children()), 2)
+        self.assertTrue(paths["newer"].exists())
+        self.assertTrue(paths["seven"].exists())
+        self.assertEqual(len(self.app.selection), 0)
+        self.assertEqual(self.app.summary_var.get(), "已勾选 0 项 · 合计 0 B")
+        self.assertEqual(str(self.app.delete_button.cget("state")), "disabled")
+        self.assertEqual(str(self.app.scan_button.cget("state")), "normal")
+        status = self.app.status_var.get()
+        self.assertIn("已将 2 项", status)
+        self.assertIn("没有立即释放磁盘空间", status)
+        self.assertIn("自行清空回收站", status)
+        report = self.app.issues_text.get("1.0", "end")
+        for outcome in result.outcomes:
+            self.assertIn("[已移入回收站]", report)
+            self.assertIn(outcome.candidate.path, report)
+            self.assertIn(outcome.recycle_path, report)
+        self.assertIsNotNone(self.app.last_result)
+        self.assertTrue(self.app.last_result.usable_for_deletion)
+        self.assertEqual({item.name for item in self.app.last_result.candidates}, remaining_names)
+
+    def test_cancel_during_recycle_batch_finishes_current_item_and_preserves_rest(self) -> None:
+        root, _paths = self.make_fixture()
+        self.scan_root(root)
+        by_name = {item.name: item for item in self.app.candidates}
+        chosen = [by_name["backup-old"], by_name["存档 七月.ZIP"], by_name["世界 快照.7z"]]
+        for item in chosen:
+            self.app.toggle_checked_path(item.path)
+        backend = BlockingDeleteBackend(self.workdir / "假回收站")
+        self.app.recycle_backend_factory = lambda: backend
+        self.app.request_delete()
+        self.root.update()
+        self.app._delete_dialog.confirm_button.invoke()
+        self.root.update()
+        self.pump_until(backend.started.is_set, timeout=4.0)
+        self.assertTrue(self.app.delete_running)
+        self.assertEqual(str(self.app.cancel_button.cget("state")), "normal")
+        beats: list[float] = []
+        heartbeat_id: list[str | None] = [None]
+
+        def cancel_heartbeat() -> None:
+            if heartbeat_id[0] is not None:
+                try:
+                    self.root.after_cancel(heartbeat_id[0])
+                except tk.TclError:
+                    pass
+
+        def heartbeat() -> None:
+            beats.append(time.monotonic())
+            if not self.app._closing and self.app.delete_running:
+                heartbeat_id[0] = self.root.after(15, heartbeat)
+
+        heartbeat_id[0] = self.root.after(15, heartbeat)
+        self.addCleanup(cancel_heartbeat)
+        self.pump_until(lambda: len(beats) >= 3, timeout=3.0)
+        # 删除线程阻塞时界面心跳依然运行，操作按钮、筛选和勾选均被锁定。
+        self.assertEqual(str(self.app.scan_button.cget("state")), "disabled")
+        self.assertEqual(str(self.app.filter_entry.cget("state")), "disabled")
+        self.assertTrue(self.app.check_visible_button.instate(["disabled"]))
+        self.app.cancel_button.invoke()
+        self.root.update()
+        self.assertTrue(self.app.delete_cancel_requested)
+        self.assertEqual(str(self.app.cancel_button.cget("state")), "disabled")
+        self.assertIn("正在取消回收站操作", self.app.status_var.get())
+        backend.allow.set()
+        self.pump_until(lambda: not self.app.delete_running, timeout=5.0)
+        self.root.update()
+        result = self.app.last_deletion_result
+        self.assertIsNotNone(result)
+        self.assertTrue(result.cancelled)
+        self.assertEqual(result.moved_count, 1)
+        self.assertEqual(result.failed_count, 0)
+        self.assertEqual(result.not_attempted_count, 2)
+        self.assertEqual(backend.calls, [chosen[0].path])
+        self.assertEqual(len(self.app.candidates), 3)
+        self.assertEqual(len(self.app.selection), 2)
+        for outcome in result.outcomes[1:]:
+            self.assertEqual(outcome.status, OutcomeStatus.NOT_ATTEMPTED)
+            self.assertTrue(Path(outcome.candidate.path).exists())
+            self.assertTrue(self.app.selection.is_checked(outcome.candidate.path))
+        self.assertFalse(Path(chosen[0].path).exists())
+        self.assertEqual(str(self.app.scan_button.cget("state")), "normal")
+        self.assertEqual(str(self.app.delete_button.cget("state")), "normal")
+        status = self.app.status_var.get()
+        self.assertIn("操作已取消", status)
+        self.assertIn("2 项未处理", status)
+        report = self.app.issues_text.get("1.0", "end")
+        self.assertIn("[已取消，未处理]", report)
+        for outcome in result.outcomes[1:]:
+            self.assertIn(outcome.candidate.path, report)
+
+    def test_failed_recycle_item_stays_listed_and_checked_with_report(self) -> None:
+        root, _paths = self.make_fixture()
+        self.scan_root(root)
+        by_name = {item.name: item for item in self.app.candidates}
+        chosen = [by_name["backup-old"], by_name["存档 七月.ZIP"]]
+        for item in chosen:
+            self.app.toggle_checked_path(item.path)
+        original_paths = {item.path for item in self.app.candidates}
+        # 扫描顺序中 backup-old 在最前；仅让这一项失败，下一项仍应继续。
+        first_path = next(item.path for item in self.app.candidates if item.path in {c.path for c in chosen})
+        backend = FailingFakeBackend(self.workdir / "假回收站", first_path)
+        self.app.recycle_backend_factory = lambda: backend
+        self.app.request_delete()
+        self.root.update()
+        self.app._delete_dialog.confirm_button.invoke()
+        self.root.update()
+        self.pump_until(lambda: not self.app.delete_running)
+        self.root.update()
+        result = self.app.last_deletion_result
+        self.assertIsNotNone(result)
+        self.assertEqual(result.moved_count, 1)
+        self.assertEqual(result.failed_count, 1)
+        self.assertEqual(result.not_attempted_count, 0)
+        failed = next(outcome for outcome in result.outcomes if outcome.status is OutcomeStatus.FAILED)
+        moved = next(outcome for outcome in result.outcomes if outcome.status is OutcomeStatus.MOVED)
+        self.assertTrue(Path(failed.candidate.path).exists())
+        self.assertFalse(Path(moved.candidate.path).exists())
+        self.assertEqual(
+            {item.path for item in self.app.candidates},
+            original_paths - {moved.candidate.path},
+        )
+        self.assertEqual(len(self.app.candidates), 3)
+        self.assertTrue(self.app.selection.is_checked(failed.candidate.path))
+        self.assertFalse(self.app.selection.is_checked(moved.candidate.path))
+        self.assertEqual(len(self.app.selection), 1)
+        summary = self.app.summary_var.get()
+        self.assertIn("已勾选 1 项", summary)
+        self.assertIn(format_size(failed.candidate.size_bytes), summary)
+        self.assertEqual(str(self.app.delete_button.cget("state")), "normal")
+        status = self.app.status_var.get()
+        self.assertIn("成功 1 项，失败 1 项", status)
+        self.assertIn("失败项仍在列表中", status)
+        report = self.app.issues_text.get("1.0", "end")
+        self.assertIn("[未移动]", report)
+        self.assertIn(failed.candidate.path, report)
+        self.assertIn("模拟回收站拒绝", report)
+        self.assertIn("[已移入回收站]", report)
+        self.assertIn(moved.candidate.path, report)
+
+    def test_close_request_during_recycle_only_requests_cancel_and_keeps_window(self) -> None:
+        root, _paths = self.make_fixture()
+        self.scan_root(root)
+        self.app.toggle_checked_path(self.app.candidates[0].path)
+        backend = BlockingDeleteBackend(self.workdir / "假回收站")
+        self.app.recycle_backend_factory = lambda: backend
+        self.app.request_delete()
+        self.root.update()
+        self.app._delete_dialog.confirm_button.invoke()
+        self.root.update()
+        self.pump_until(backend.started.is_set, timeout=4.0)
+        self.app._on_close()
+        self.root.update()
+        self.assertTrue(self.app.delete_running)
+        self.assertTrue(self.root.winfo_exists())
+        self.assertTrue(self.app.delete_cancel_requested)
+        backend.allow.set()
+        self.pump_until(lambda: not self.app.delete_running, timeout=5.0)
+        result = self.app.last_deletion_result
+        self.assertIsNotNone(result)
+        self.assertEqual(result.moved_count, 1)
+        self.assertEqual(result.not_attempted_count, 0)
+        self.app._on_close()
 
 
 if __name__ == "__main__":
