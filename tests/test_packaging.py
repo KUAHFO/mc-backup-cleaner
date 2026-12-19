@@ -9,12 +9,12 @@ from scripts.create_demo_data import PROJECT_ROOT
 
 class PackagingMetadataTests(unittest.TestCase):
     def test_release_version_matches_version_resource(self) -> None:
-        self.assertEqual(mc_backup_cleaner.__version__, "1.0.0")
+        self.assertEqual(mc_backup_cleaner.__version__, "1.1.0")
         version_info = (PROJECT_ROOT / "packaging" / "version_info.txt").read_text(encoding="utf-8")
-        self.assertIn("filevers=(1, 0, 0, 0)", version_info)
-        self.assertIn("prodvers=(1, 0, 0, 0)", version_info)
-        self.assertIn("'FileVersion', '1.0.0'", version_info)
-        self.assertIn("'ProductVersion', '1.0.0'", version_info)
+        self.assertIn("filevers=(1, 1, 0, 0)", version_info)
+        self.assertIn("prodvers=(1, 1, 0, 0)", version_info)
+        self.assertIn("'FileVersion', '1.1.0'", version_info)
+        self.assertIn("'ProductVersion', '1.1.0'", version_info)
         self.assertIn("'MC 备份清理器'", version_info)
 
     def test_pyinstaller_spec_is_windowed_single_file_with_bundled_icon(self) -> None:
