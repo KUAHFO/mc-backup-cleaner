@@ -10,6 +10,7 @@ from mc_backup_cleaner.rules import (
     kind_for_extension,
     load_rules,
     normalize_archive_extension,
+    rules_from_text,
     save_rules,
 )
 
@@ -113,6 +114,13 @@ class BackupRulesTests(unittest.TestCase):
         rules = BackupRules.from_dict({"folder_patterns": ["仅此一个"]})
         self.assertEqual(rules.folder_patterns, ("仅此一个",))
         self.assertEqual(rules.archive_extensions, (".zip", ".7z"))
+
+    def test_editor_text_accepts_blank_lines_and_various_separators(self) -> None:
+        rules = rules_from_text("\n 备份 A  \n\nbackup-*\n", "zip；7Z, rar")
+        self.assertEqual(rules.folder_patterns, ("备份 A", "backup-*"))
+        self.assertEqual(rules.archive_extensions, (".zip", ".7z", ".rar"))
+        with self.assertRaises(RuleError):
+            rules_from_text("\n \n", " \t")
 
 
 if __name__ == "__main__":

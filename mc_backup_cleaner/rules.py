@@ -5,6 +5,7 @@ from __future__ import annotations
 import fnmatch
 import json
 import os
+import re
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -113,6 +114,20 @@ def kind_for_extension(extension: str) -> ItemKind:
     if normalized == ".7z":
         return ItemKind.SEVEN_ZIP
     return ItemKind.ARCHIVE
+
+
+def rules_from_text(patterns_text: str, extensions_text: str) -> BackupRules:
+    """解析规则编辑框文字；空行忽略，扩展名可用空白、逗号或分号分隔。"""
+
+    patterns = tuple(line.strip() for line in patterns_text.splitlines() if line.strip())
+    extensions = tuple(
+        piece
+        for piece in re.split(r"[\s,;，；]+", extensions_text.strip())
+        if piece
+    )
+    if not patterns and not extensions:
+        raise RuleError("请至少保留一条文件夹规则或一个压缩包扩展名。")
+    return BackupRules(patterns, extensions)
 
 
 @dataclass(frozen=True, slots=True)
