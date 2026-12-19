@@ -15,6 +15,7 @@ from mc_backup_cleaner.models import ScanResult
 from mc_backup_cleaner.recycle_bin import RecycleError
 from mc_backup_cleaner.rules import BackupRules, load_rules
 from mc_backup_cleaner.scanner import BackupScanner
+from mc_backup_cleaner.state import load_scan_roots, save_scan_roots
 from mc_backup_cleaner.view import (
     DEFAULT_SORT_LABEL,
     format_size,
@@ -93,6 +94,31 @@ class DesktopAppTests(unittest.TestCase):
             time.sleep(0.008)
         self.fail("等待界面状态超时")
 
+    def _pump_root_until(self, root: tk.Tk, predicate, timeout: float = 6.0) -> None:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            root.update()
+            if predicate():
+                return
+            time.sleep(0.008)
+        self.fail("等待新窗口界面状态超时")
+
+    def _spawn_app(self, **kwargs) -> tuple[tk.Tk, BackupCleanerApp]:
+        root = tk.Tk()
+        root.withdraw()
+        app = BackupCleanerApp(root, config_path=self.config_path, **kwargs)
+
+        def close() -> None:
+            try:
+                if root.winfo_exists():
+                    app._on_close()
+            except tk.TclError:
+                pass
+
+        self.addCleanup(close)
+        root.update()
+        return root, app
+
     def make_fixture(self) -> tuple[Path, dict[str, Path]]:
         root = self.workdir / ".minecraft"
         root.mkdir()
@@ -106,7 +132,9 @@ class DesktopAppTests(unittest.TestCase):
         # 真实的备份存储目录是容器：内部任意名称的归档按位置单独列为候选。
         backups = root / "backups"
         backups.mkdir()
-        zh_zip = backups / "存档 七月.ZIP"
+        # 版本隔离目录下的备份应显示来源整合包 versions 后的文件夹名。
+        zh_zip = root / "versions" / "1.20.1FORGE" / "backups" / "存档 七月.ZIP"
+        zh_zip.parent.mkdir(parents=True)
         zh_zip.write_bytes(b"z" * 4096)
         seven = backups / "世界 快照.7z"
         seven.write_bytes(b"7" * 2048)
@@ -175,6 +203,83 @@ class DesktopAppTests(unittest.TestCase):
         self.assertEqual(len(self.app.selection), 0)
         self.assertIn("已清空", self.app.status_var.get())
 
+    def test_roots_are_remembered_across_restarts_without_auto_scanning(self) -> None:
+        root, paths = self.make_fixture()
+        accepted, message = self.app.add_root(str(root))
+        self.assertTrue(accepted, message)
+        self.assertEqual(self.app.state_path, self.workdir / "settings" / "app-state.json")
+        self.assertEqual(load_scan_roots(self.app.state_path), [os.path.normpath(str(root))])
+        self.assertIn("根目录已记住", self.app.status_var.get())
+        self.app._on_close()
+
+        # 新的窗口/进程只读取本地 app-state.json，不自动扫描。
+        root2, app2 = self._spawn_app()
+        self.assertEqual(app2.roots, [os.path.normpath(str(root))])
+        self.assertEqual(app2.roots_listbox.get(0), os.path.normpath(str(root)))
+        self.assertEqual(app2.candidates, [])
+        self.assertEqual(app2.tree.get_children(), ())
+        self.assertFalse(app2.scan_running)
+        self.assertIn("已恢复上次的 1 个扫描根目录", app2.status_var.get())
+        self.assertIn("不会自动扫描", app2.status_var.get())
+
+        # 恢复后的根目录可直接扫描，来源整合包列正确显示。
+        app2.start_scan()
+        self._pump_root_until(root2, lambda: not app2.scan_running)
+        root2.update()
+        self.assertEqual(len(app2.candidates), 4)
+        values_by_path = {
+            path: app2.tree.item(iid, "values")
+            for iid, path in app2._visible_by_iid.items()
+        }
+        self.assertEqual(values_by_path[str(paths["zh_zip"])][1], "1.20.1FORGE")
+        self.assertEqual(values_by_path[str(paths["seven"])][1], "未归属版本")
+
+        # 从恢复的窗口移除根目录后，记忆文件随即清空；第三个窗口从空列表开始。
+        app2.roots_listbox.selection_set(0)
+        app2._remove_selected_root()
+        self.assertEqual(app2.roots, [])
+        self.assertEqual(load_scan_roots(app2.state_path), [])
+        self.assertIn("新的根目录列表已记住", app2.status_var.get())
+        app2._on_close()
+        _root3, app3 = self._spawn_app()
+        self.assertEqual(app3.roots, [])
+        self.assertEqual(app3.roots_listbox.size(), 0)
+        self.assertFalse(app3.scan_running)
+
+    def test_corrupt_state_file_is_reported_and_app_still_starts(self) -> None:
+        state_path = self.workdir / "settings" / "app-state.json"
+        state_path.parent.mkdir(parents=True)
+        state_path.write_text("{broken state", encoding="utf-8")
+        _root2, app2 = self._spawn_app()
+        self.assertEqual(app2.roots, [])
+        self.assertEqual(app2.roots_listbox.size(), 0)
+        self.assertFalse(app2.scan_running)
+        self.assertIn("读取已记忆的扫描根目录失败", app2.status_var.get())
+
+    def test_unusable_remembered_roots_are_skipped_with_notice(self) -> None:
+        valid = self.workdir / "仍存在的根 目录"
+        valid.mkdir()
+        save_scan_roots(
+            self.workdir / "settings" / "app-state.json",
+            [str(valid), str(self.workdir / "已经消失的根"), "C:\\Windows"],
+        )
+        _root2, app2 = self._spawn_app()
+        self.assertEqual(app2.roots, [os.path.normpath(str(valid))])
+        self.assertIn("有 2 个已记忆的扫描根目录无法恢复", app2.status_var.get())
+        self.assertIn("已恢复上次的 1 个扫描根目录", app2.status_var.get())
+
+    def test_state_save_failure_keeps_session_usable_and_is_reported(self) -> None:
+        root, _paths = self.make_fixture()
+        blocked_state_path = self.workdir / "state-is-a-directory"
+        blocked_state_path.mkdir()
+        _root2, app2 = self._spawn_app(state_path=blocked_state_path)
+        accepted, message = app2.add_root(str(root))
+        self.assertTrue(accepted, message)
+        self.assertEqual(app2.roots, [os.path.normpath(str(root))])
+        self.assertEqual(app2.roots_listbox.size(), 1)
+        self.assertIn("根目录记忆保存失败", app2.status_var.get())
+        self.assertIn("本次会话仍可使用", app2.status_var.get())
+
     def test_scan_list_sort_filter_checkbox_and_selection_summary(self) -> None:
         root, paths = self.make_fixture()
         self.scan_root(root)
@@ -197,17 +302,28 @@ class DesktopAppTests(unittest.TestCase):
         expected_default = [item.path for item in sort_candidates(self.app.candidates)]
         self.assertEqual([item.path for item in self.app._visible], expected_default)
         reason_by_name = {}
+        modpack_by_name = {}
         for iid in self.app.tree.get_children():
             values = self.app.tree.item(iid, "values")
-            self.assertRegex(values[5], r"^\d{4}-\d{2}-\d{2} ")
             self.assertRegex(values[6], r"^\d{4}-\d{2}-\d{2} ")
-            self.assertTrue(values[3], "命中依据列不能为空")
+            self.assertRegex(values[7], r"^\d{4}-\d{2}-\d{2} ")
+            self.assertTrue(values[4], "命中依据列不能为空")
             self.assertEqual(self.app.tree.item(iid, "text"), "☐")
-            reason_by_name[values[0]] = values[3]
+            reason_by_name[values[0]] = values[4]
+            modpack_by_name[values[0]] = values[1]
         self.assertIn("位于备份目录 'backups' 内", reason_by_name["存档 七月.ZIP"])
         self.assertIn("位于备份目录 'backups' 内", reason_by_name["世界 快照.7z"])
         self.assertIn("backup-*", reason_by_name["backup-old"])
         self.assertIn("backup-*", reason_by_name["backup-nested"])
+        self.assertEqual(modpack_by_name["存档 七月.ZIP"], "1.20.1FORGE")
+        for name in ("backup-old", "backup-nested", "世界 快照.7z"):
+            self.assertEqual(modpack_by_name[name], "未归属版本")
+        self.app.filter_var.set("1.20.1FORGE")
+        self.root.update()
+        self.assertEqual([item.name for item in self.app._visible], ["存档 七月.ZIP"])
+        self.assertIn("当前显示 1 / 共 4 项", self.app.count_var.get())
+        self.app.filter_var.set("")
+        self.root.update()
 
         # 按大小降序/升序，再点击创建时间表头切换新→旧。
         self.app.sort_var.set("大小：大 → 小")
@@ -275,8 +391,8 @@ class DesktopAppTests(unittest.TestCase):
         self.app._refresh_view()
         for iid in self.app.tree.get_children():
             values = self.app.tree.item(iid, "values")
-            self.assertEqual(values[5], "未知")
             self.assertEqual(values[6], "未知")
+            self.assertEqual(values[7], "未知")
         # 未知创建时间始终排在最后。
         self.assertEqual(
             sum(1 for item in self.app._visible[: -4] if item.created_at is None),

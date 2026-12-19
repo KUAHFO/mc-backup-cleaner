@@ -32,6 +32,7 @@ demo-data/
 # 可能含个人路径的本地配置、环境变量和日志
 settings.local.json
 config.local.json
+app-state.json
 *.local.json
 *.local.toml
 .env
