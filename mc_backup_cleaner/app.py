@@ -9,7 +9,6 @@ import queue
 import sys
 import threading
 import tkinter as tk
-import tkinter.font as tkfont
 from collections.abc import Callable
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
@@ -43,6 +42,7 @@ from .state import (
     save_scan_roots,
     state_path_for_config,
 )
+from .ui_theme import COLORS, RoundedCard, apply_theme, font
 from .view import (
     DEFAULT_SORT_LABEL,
     KIND_FILTER_LABELS,
@@ -63,6 +63,16 @@ from .view import (
 POLL_INTERVAL_MS = 45
 UNCHECKED_GLYPH = "☐"
 CHECKED_GLYPH = "☑"
+
+
+def _compact_path(path: str, max_chars: int = 64) -> str:
+    if len(path) <= max_chars:
+        return path
+    keep = max_chars - 1
+    head = max(1, keep // 2)
+    tail = max(1, keep - head)
+    return path[:head].rstrip("\\/") + "…" + path[-tail:].lstrip("\\/")
+
 
 ISSUE_LABELS = {
     "permission_denied": "权限不足",
@@ -92,8 +102,9 @@ class RuleEditorDialog(tk.Toplevel):
         self.title("识别规则设置")
         self.transient(parent)
         self.resizable(True, True)
-        self.geometry("880x680")
-        self.minsize(760, 600)
+        self.configure(bg=COLORS["page"])
+        self.geometry("920x700")
+        self.minsize(800, 620)
         self.on_save = on_save
         self._build(parent, rules)
         self.protocol("WM_DELETE_WINDOW", self.destroy)
@@ -102,7 +113,7 @@ class RuleEditorDialog(tk.Toplevel):
         self.patterns_text.focus_set()
 
     def _build(self, parent: tk.Misc, rules: BackupRules) -> None:
-        frame = ttk.Frame(self, padding=(16, 14))
+        frame = tk.Frame(self, bg=COLORS["page"], padx=22, pady=18)
         frame.pack(fill="both", expand=True)
         frame.columnconfigure(0, weight=1)
         frame.rowconfigure(1, weight=1)
@@ -111,14 +122,22 @@ class RuleEditorDialog(tk.Toplevel):
             "规则只产生“候选备份”，不读取归档内容，也不保证可安全删除。\n"
             "默认按已知备份位置、备份词或日期命名匹配，不再把所有 ZIP/7z 都列出。"
         )
-        ttk.Label(frame, text=intro, justify="left", wraplength=830).grid(
+        tk.Label(
+            frame,
+            text=intro,
+            justify="left",
+            wraplength=840,
+            bg=COLORS["page"],
+            fg=COLORS["text_secondary"],
+            font=font(10),
+        ).grid(
             row=0, column=0, sticky="w", pady=(0, 10)
         )
         self.notebook = ttk.Notebook(frame)
         self.notebook.grid(row=1, column=0, sticky="nsew")
 
-        dir_tab = ttk.Frame(self.notebook, padding=(12, 10))
-        archive_tab = ttk.Frame(self.notebook, padding=(12, 10))
+        dir_tab = ttk.Frame(self.notebook, padding=(16, 14))
+        archive_tab = ttk.Frame(self.notebook, padding=(16, 14))
         self.notebook.add(dir_tab, text="文件夹与备份目录")
         self.notebook.add(archive_tab, text="归档与识别方式")
         dir_tab.columnconfigure(0, weight=1)
@@ -137,11 +156,17 @@ class RuleEditorDialog(tk.Toplevel):
         self.patterns_text = tk.Text(
             patterns_wrap,
             wrap="none",
-            height=12,
+            height=9,
             width=76,
-            relief="solid",
+            relief="flat",
             borderwidth=1,
-            highlightthickness=0,
+            highlightthickness=1,
+            highlightbackground=COLORS["border"],
+            highlightcolor=COLORS["accent"],
+            bg=COLORS["surface_alt"],
+            fg=COLORS["text"],
+            padx=8,
+            pady=6,
             undo=True,
         )
         scroll = ttk.Scrollbar(patterns_wrap, orient="vertical", command=self.patterns_text.yview)
@@ -166,8 +191,9 @@ class RuleEditorDialog(tk.Toplevel):
                 "默认容器：backups、backup（FTB / Advanced / Textile 等）、simplebackups、bkups、备份。"
                 "\nSimple Backups 时间戳备份链按整组列出；Bkups 只查看 Manual / Auto / Exit。"
             ),
-            foreground="#4b5563",
+            foreground=COLORS["text_secondary"],
             justify="left",
+            wraplength=820,
         ).grid(row=4, column=0, sticky="w", pady=(3, 8))
         ttk.Label(
             dir_tab,
@@ -179,11 +205,18 @@ class RuleEditorDialog(tk.Toplevel):
         ttk.Entry(dir_tab, textvariable=self.excluded_dirs_var).grid(
             row=6, column=0, sticky="ew"
         )
-        ttk.Label(
+        self.excluded_hint_label = ttk.Label(
             dir_tab,
-            text="默认跳过 mods、resourcepacks、shaderpacks、datapacks、libraries、assets、versions、.git 等。",
-            foreground="#4b5563",
-        ).grid(row=7, column=0, sticky="w", pady=(3, 0))
+            text=(
+                "默认跳过 mods、resourcepacks、shaderpacks、datapacks、libraries、assets、\n"
+                "screenshots、logs、crash-reports、.git、cache、.cache。\n"
+                "versions 不排除：版本隔离实例里的备份仍会被识别。"
+            ),
+            foreground=COLORS["text_secondary"],
+            wraplength=820,
+            justify="left",
+        )
+        self.excluded_hint_label.grid(row=7, column=0, sticky="w", pady=(3, 0))
 
         ttk.Label(
             archive_tab,
@@ -204,11 +237,17 @@ class RuleEditorDialog(tk.Toplevel):
         self.archive_patterns_text = tk.Text(
             archive_wrap,
             wrap="none",
-            height=7,
+            height=5,
             width=76,
-            relief="solid",
+            relief="flat",
             borderwidth=1,
-            highlightthickness=0,
+            highlightthickness=1,
+            highlightbackground=COLORS["border"],
+            highlightcolor=COLORS["accent"],
+            bg=COLORS["surface_alt"],
+            fg=COLORS["text"],
+            padx=8,
+            pady=6,
             undo=True,
         )
         archive_scroll = ttk.Scrollbar(
@@ -224,8 +263,9 @@ class RuleEditorDialog(tk.Toplevel):
                 "已知备份目录（backups、backup、simplebackups、bkups、备份）内的归档按位置入选；"
                 "\n目录外还可用备份词，或含日期的名称（如 2025-05-06、World_2025.05.06_17-01-02）。"
             ),
-            foreground="#4b5563",
+            foreground=COLORS["text_secondary"],
             justify="left",
+            wraplength=820,
         ).grid(row=4, column=0, sticky="w", pady=(4, 8))
         self.include_all_var = tk.BooleanVar(value=rules.include_all_archives)
         ttk.Checkbutton(
@@ -234,15 +274,19 @@ class RuleEditorDialog(tk.Toplevel):
             variable=self.include_all_var,
         ).grid(row=5, column=0, sticky="w")
 
-        buttons = ttk.Frame(frame)
-        buttons.grid(row=2, column=0, sticky="e", pady=(12, 0))
-        ttk.Button(buttons, text="取消", command=self.destroy).grid(row=0, column=0, padx=(0, 8))
-        ttk.Button(buttons, text="保存并应用", command=self._save).grid(row=0, column=1)
+        buttons = tk.Frame(frame, bg=COLORS["page"])
+        buttons.grid(row=2, column=0, sticky="e", pady=(14, 0))
+        ttk.Button(
+            buttons, text="取消", style="Secondary.TButton", command=self.destroy
+        ).grid(row=0, column=0, padx=(0, 8))
+        ttk.Button(
+            buttons, text="保存并应用", style="Primary.TButton", command=self._save
+        ).grid(row=0, column=1)
         self.update_idletasks()
         try:
-            x = parent.winfo_rootx() + max(25, (parent.winfo_width() - 880) // 2)
-            y = parent.winfo_rooty() + max(25, (parent.winfo_height() - 680) // 2)
-            self.geometry(f"880x680+{x}+{y}")
+            x = parent.winfo_rootx() + max(25, (parent.winfo_width() - 920) // 2)
+            y = parent.winfo_rooty() + max(25, (parent.winfo_height() - 700) // 2)
+            self.geometry(f"920x700+{x}+{y}")
         except tk.TclError:
             pass
 
@@ -275,8 +319,10 @@ class DeleteConfirmationDialog(tk.Toplevel):
         self.title("确认移到回收站")
         self.transient(parent)
         self.resizable(True, True)
-        self.geometry("880x600")
-        self.minsize(720, 480)
+        self.configure(bg=COLORS["page"])
+        self._dialog_height = min(620, max(460, 380 + min(plan.count, 8) * 30))
+        self.geometry(f"900x{self._dialog_height}")
+        self.minsize(740, 460)
         self.plan = plan
         self.on_confirm = on_confirm
         self._done = False
@@ -285,40 +331,44 @@ class DeleteConfirmationDialog(tk.Toplevel):
         self.bind("<Escape>", lambda _event: self._cancel())
         self.update_idletasks()
         try:
-            x = parent.winfo_rootx() + max(25, (parent.winfo_width() - 880) // 2)
-            y = parent.winfo_rooty() + max(25, (parent.winfo_height() - 600) // 2)
-            self.geometry(f"880x600+{x}+{y}")
+            x = parent.winfo_rootx() + max(25, (parent.winfo_width() - 900) // 2)
+            y = parent.winfo_rooty() + max(
+                25, (parent.winfo_height() - self._dialog_height) // 2
+            )
+            self.geometry(f"900x{self._dialog_height}+{x}+{y}")
         except tk.TclError:
             pass
         self.grab_set()
         self.cancel_button.focus_set()
 
     def _build(self, parent: tk.Misc) -> None:
-        family = "Microsoft YaHei UI"
-        frame = ttk.Frame(self, padding=(16, 14))
+        frame = tk.Frame(self, bg=COLORS["page"], padx=22, pady=18)
         frame.pack(fill="both", expand=True)
         frame.columnconfigure(0, weight=1)
         frame.rowconfigure(1, weight=1)
 
-        header = tk.Frame(
-            frame, bg="#fff4d6", highlightbackground="#e3bd63", highlightthickness=1
+        header = RoundedCard(
+            frame,
+            outer_bg=COLORS["page"],
+            surface=COLORS["warning_bg"],
+            border=COLORS["warning_border"],
+            radius=16,
+            padding=(16, 12),
         )
         header.grid(row=0, column=0, sticky="ew", pady=(0, 10))
-        header.columnconfigure(0, weight=1)
+        header.body.columnconfigure(0, weight=1)
         self.header_label = tk.Label(
-            header,
+            header.body,
             text=f"即将把已勾选的 {self.plan.count} 项候选备份移到 Windows 回收站",
-            bg="#fff4d6",
-            fg="#4a3300",
-            font=(family, 12, "bold"),
+            bg=COLORS["warning_bg"],
+            fg=COLORS["warning_text"],
+            font=font(13, "bold"),
             anchor="w",
             justify="left",
-            padx=12,
-            pady=9,
         )
         self.header_label.grid(row=0, column=0, sticky="ew")
 
-        text_wrap = ttk.Frame(frame)
+        text_wrap = tk.Frame(frame, bg=COLORS["page"])
         text_wrap.grid(row=1, column=0, sticky="nsew")
         text_wrap.columnconfigure(0, weight=1)
         text_wrap.rowconfigure(0, weight=1)
@@ -328,16 +378,17 @@ class DeleteConfirmationDialog(tk.Toplevel):
             lines.append(f"    {item.kind.label} · {format_candidate_size(item)}")
         self.items_text = tk.Text(
             text_wrap,
-            height=min(15, max(6, self.plan.count * 2 + 1)),
+            height=min(12, max(3, self.plan.count * 2 + 1)),
             wrap="none",
-            relief="solid",
-            borderwidth=1,
-            highlightthickness=0,
-            bg="#fbfcfe",
-            fg="#111827",
-            padx=8,
-            pady=6,
-            font=(family, 10),
+            relief="flat",
+            borderwidth=0,
+            highlightthickness=1,
+            highlightbackground=COLORS["border"],
+            bg=COLORS["surface"],
+            fg=COLORS["text"],
+            padx=10,
+            pady=8,
+            font=font(10),
             takefocus=False,
         )
         vertical = ttk.Scrollbar(text_wrap, orient="vertical", command=self.items_text.yview)
@@ -349,19 +400,24 @@ class DeleteConfirmationDialog(tk.Toplevel):
         self.items_text.insert("1.0", "\n".join(lines))
         self.items_text.configure(state="disabled")
 
-        self.summary_label = ttk.Label(
+        self.summary_label = tk.Label(
             frame,
             text=f"数量：{self.plan.count} 项    合计大小：{format_size(self.plan.total_bytes)}（按当前扫描结果）",
-            font=(family, 11, "bold"),
+            bg=COLORS["page"],
+            fg=COLORS["text"],
+            font=font(12, "bold"),
         )
         self.summary_label.grid(row=2, column=0, sticky="w", pady=(10, 5))
-        self.safety_label = ttk.Label(
+        self.safety_label = tk.Label(
             frame,
             text=(
                 "只会处理上面完整列出的已勾选项。移到回收站不会立即释放磁盘空间；"
                 "如需释放空间，请在核对回收站内容后自行决定是否清空。\n"
                 "本程序不会清空回收站，也不会自动执行永久删除。"
             ),
+            bg=COLORS["page"],
+            fg=COLORS["text_secondary"],
+            font=font(10),
             justify="left",
             wraplength=830,
         )
@@ -371,42 +427,25 @@ class DeleteConfirmationDialog(tk.Toplevel):
             frame,
             text="永久删除（本版禁用；回收站不可用时也不会改用永久删除）",
             variable=self.permanent_var,
+            style="Page.TCheckbutton",
             state="disabled",
         )
         self.permanent_check.grid(row=4, column=0, sticky="w", pady=(0, 6))
 
-        buttons = ttk.Frame(frame)
+        buttons = tk.Frame(frame, bg=COLORS["page"])
         buttons.grid(row=5, column=0, sticky="e")
-        self.cancel_button = tk.Button(
+        self.cancel_button = ttk.Button(
             buttons,
             text="取消",
+            style="Secondary.TButton",
             command=self._cancel,
-            relief="flat",
-            bd=0,
-            padx=20,
-            pady=7,
-            bg="#e2e8f0",
-            fg="#111827",
-            activebackground="#cbd5e1",
-            activeforeground="#111827",
-            font=(family, 10),
-            cursor="hand2",
         )
         self.cancel_button.grid(row=0, column=0, padx=(0, 8))
-        self.confirm_button = tk.Button(
+        self.confirm_button = ttk.Button(
             buttons,
             text=f"确认移到回收站（{self.plan.count} 项）",
+            style="Danger.TButton",
             command=self._confirm,
-            relief="flat",
-            bd=0,
-            padx=20,
-            pady=7,
-            bg="#b45309",
-            fg="white",
-            activebackground="#92400e",
-            activeforeground="white",
-            font=(family, 10, "bold"),
-            cursor="hand2",
         )
         self.confirm_button.grid(row=0, column=1)
 
@@ -492,6 +531,12 @@ class BackupCleanerApp:
         self._delete_outcomes: list[DeletionOutcome] = []
         self._delete_dialog: DeleteConfirmationDialog | None = None
         self.last_deletion_result: DeletionResult | None = None
+        self._roots_panel_open = False
+        self._advanced_panel_open = False
+        self._report_expanded = False
+        self._inspected_path: str | None = None
+        self._report_summary = "报告 · 暂无记录"
+        self._last_inspected: BackupCandidate | None = None
         self.recycle_backend_factory: Callable[[], RecycleBackend] = (
             lambda: WindowsRecycleBin()
         )
@@ -505,14 +550,15 @@ class BackupCleanerApp:
             value="尚未扫描。请先添加具体文件夹，再点击“开始扫描（只读）”；程序不会自动扫描任何磁盘。"
         )
         self.root.title(f"MC 备份清理器 v{__version__}")
+        self.root.configure(bg=COLORS["page"])
         icon_path = _resource_path("assets", "app.ico")
         if icon_path.is_file():
             try:
                 self.root.iconbitmap(default=str(icon_path))
             except tk.TclError:
                 pass
-        self.root.geometry("1480x900")
-        self.root.minsize(1120, 740)
+        self.root.geometry("1240x840")
+        self.root.minsize(1200, 720)
         self._configure_styles()
         self._build_ui()
         self._refresh_roots_list()
@@ -539,212 +585,308 @@ class BackupCleanerApp:
 
     # ------------------------------------------------------------------ 样式与布局
     def _configure_styles(self) -> None:
-        family = "Microsoft YaHei UI"
-        for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont"):
-            try:
-                tkfont.nametofont(name).configure(family=family, size=10)
-            except tk.TclError:
-                pass
-        style = ttk.Style(self.root)
-        if "vista" in style.theme_names():
-            style.theme_use("vista")
-        style.configure("Treeview", font=(family, 10), rowheight=28)
-        style.configure("Treeview.Heading", font=(family, 10, "bold"))
-        style.configure("TLabelframe.Label", font=(family, 10, "bold"))
-        style.configure("Summary.TLabel", font=(family, 11, "bold"), foreground="#0f3d78")
-        style.configure("Accent.TButton", font=(family, 10, "bold"))
+        apply_theme(self.root)
 
     def _build_ui(self) -> None:
-        family = "Microsoft YaHei UI"
-        outer = ttk.Frame(self.root, padding=(16, 12, 16, 10))
-        outer.grid(row=0, column=0, sticky="nsew")
         self.root.columnconfigure(0, weight=1)
         self.root.rowconfigure(0, weight=1)
+        outer = tk.Frame(self.root, bg=COLORS["page"], padx=22, pady=16)
+        outer.grid(row=0, column=0, sticky="nsew")
+        self._outer = outer
         outer.columnconfigure(0, weight=1)
-        outer.rowconfigure(4, weight=1)
+        outer.rowconfigure(3, weight=1)
 
-        # 1) 固定安全提示
-        banner = tk.Frame(
-            outer,
-            bg="#fff4d6",
-            highlightbackground="#e3bd63",
-            highlightthickness=1,
+        # 1) 标题与安静的安全提醒
+        header = tk.Frame(outer, bg=COLORS["page"])
+        header.grid(row=0, column=0, sticky="ew", pady=(0, 12))
+        header.columnconfigure(0, weight=1)
+        title_row = tk.Frame(header, bg=COLORS["page"])
+        title_row.grid(row=0, column=0, sticky="w")
+        tk.Label(
+            title_row,
+            text="MC 备份清理器",
+            font=font(21, "bold"),
+            bg=COLORS["page"],
+            fg=COLORS["text"],
+        ).pack(side="left")
+        tk.Label(
+            title_row,
+            text="  离线 · 只读 · 仅移到回收站  ",
+            font=font(9),
+            bg=COLORS["accent_soft"],
+            fg=COLORS["accent_text"],
+            pady=4,
+        ).pack(side="left", padx=(12, 0))
+        tk.Label(
+            header,
+            text="从 Minecraft 备份中找出候选，由你核对并确认后安全移到回收站。",
+            font=font(10),
+            bg=COLORS["page"],
+            fg=COLORS["text_secondary"],
+        ).grid(row=1, column=0, sticky="w", pady=(4, 0))
+        self.rules_button = ttk.Button(
+            header, text="识别规则", style="Ghost.TButton", command=self.open_rules_dialog
         )
-        banner.grid(row=0, column=0, sticky="ew", pady=(0, 9))
-        banner.columnconfigure(0, weight=1)
+        self.rules_button.grid(row=0, column=1, rowspan=2, sticky="ne")
+
+        banner_card = RoundedCard(
+            outer,
+            outer_bg=COLORS["page"],
+            surface=COLORS["warning_bg"],
+            border=COLORS["warning_border"],
+            radius=16,
+            padding=(16, 11),
+        )
+        banner_card.grid(row=1, column=0, sticky="ew", pady=(0, 12))
+        banner_card.body.columnconfigure(0, weight=1)
         self.banner_label = tk.Label(
-            banner,
+            banner_card.body,
             text=(
-                "所有结果都只是“候选备份”，不代表绝对安全可删。请结合“命中依据”、完整路径、时间自行核对。\n"
-                "不会自动扫描任何磁盘；默认只认备份目录、备份词/日期命名并排除模组/资源包等普通归档，不跟随链接或目录联接。"
+                "ⓘ  候选备份，不代表绝对安全可删。请结合来源整合包、完整路径、时间和命中依据自行核对。\n"
+                "    不会自动扫描任何磁盘或自动删除；扫描只读，移到回收站前还会再次复核。"
             ),
-            bg="#fff4d6",
-            fg="#4a3300",
+            bg=COLORS["warning_bg"],
+            fg=COLORS["warning_text"],
             justify="left",
             anchor="w",
-            padx=12,
-            pady=8,
-            font=(family, 10, "bold"),
+            font=font(10),
         )
         self.banner_label.grid(row=0, column=0, sticky="ew")
 
-        # 2) 扫描根目录
-        roots_box = ttk.LabelFrame(
+        # 2) 扫描范围：平时只是一句话，需要时才展开管理区。
+        scope_card = RoundedCard(
             outer,
-            text="1. 扫描根目录（只处理你主动添加的具体文件夹）",
-            padding=(10, 7),
+            outer_bg=COLORS["page"],
+            surface=COLORS["surface"],
+            border=COLORS["border"],
+            radius=16,
+            padding=(18, 14),
         )
-        roots_box.grid(row=1, column=0, sticky="ew", pady=(0, 8))
-        roots_box.columnconfigure(0, weight=1)
-        roots_list_wrap = tk.Frame(roots_box)
-        roots_list_wrap.grid(row=0, column=0, sticky="nsew")
+        self.scope_card = scope_card
+        scope_card.grid(row=2, column=0, sticky="ew", pady=(0, 12))
+        scope_body = scope_card.body
+        scope_body.columnconfigure(1, weight=1)
+        tk.Label(
+            scope_body,
+            text="扫描范围",
+            font=font(11, "bold"),
+            bg=COLORS["surface"],
+            fg=COLORS["text"],
+        ).grid(row=0, column=0, sticky="w")
+        self.scope_summary_var = tk.StringVar(value="尚未添加目录")
+        self.scope_summary_label = tk.Label(
+            scope_body,
+            textvariable=self.scope_summary_var,
+            font=font(10),
+            bg=COLORS["surface"],
+            fg=COLORS["text_secondary"],
+            anchor="w",
+            justify="left",
+            wraplength=470,
+        )
+        self.scope_summary_label.grid(row=0, column=1, sticky="w", padx=(14, 12))
+        scope_actions = tk.Frame(scope_body, bg=COLORS["surface"])
+        scope_actions.grid(row=0, column=2, sticky="e")
+        self.add_root_button = ttk.Button(
+            scope_actions,
+            text="添加扫描目录…",
+            style="Primary.TButton",
+            command=self._choose_root,
+        )
+        self.add_root_button.grid(row=0, column=0)
+        self.manage_roots_button = ttk.Button(
+            scope_actions,
+            text="管理目录 ▾",
+            style="Surface.Ghost.TButton",
+            command=self._toggle_roots_panel,
+        )
+        self.manage_roots_button.grid(row=0, column=1, padx=(6, 0))
+        self.manage_roots_button.grid_remove()
+        self.scan_button = ttk.Button(
+            scope_actions,
+            text="开始扫描（只读）",
+            style="Primary.TButton",
+            command=self.start_scan,
+        )
+        self.scan_button.grid(row=0, column=2, padx=(8, 0))
+
+        self.roots_panel = tk.Frame(
+            scope_body,
+            bg=COLORS["surface_alt"],
+            highlightthickness=1,
+            highlightbackground=COLORS["border_soft"],
+        )
+        self.roots_panel.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(10, 0))
+        self.roots_panel.columnconfigure(0, weight=1)
+        roots_list_wrap = tk.Frame(self.roots_panel, bg=COLORS["surface_alt"])
+        roots_list_wrap.grid(row=0, column=0, sticky="ew", padx=10, pady=(9, 4))
         roots_list_wrap.columnconfigure(0, weight=1)
         self.roots_listbox = tk.Listbox(
             roots_list_wrap,
-            height=3,
+            height=2,
             activestyle="none",
             exportselection=False,
             selectmode=tk.EXTENDED,
-            relief="solid",
-            borderwidth=1,
-            highlightthickness=0,
+            relief="flat",
+            borderwidth=0,
+            highlightthickness=1,
+            highlightbackground=COLORS["border"],
+            highlightcolor=COLORS["accent"],
+            bg=COLORS["surface"],
+            fg=COLORS["text"],
+            selectbackground=COLORS["accent_soft"],
+            selectforeground=COLORS["text"],
+            font=font(10),
         )
         roots_xscroll = ttk.Scrollbar(
             roots_list_wrap, orient="horizontal", command=self.roots_listbox.xview
         )
         self.roots_listbox.configure(xscrollcommand=roots_xscroll.set)
-        self.roots_listbox.grid(row=0, column=0, sticky="nsew")
+        self.roots_listbox.grid(row=0, column=0, sticky="ew")
         roots_xscroll.grid(row=1, column=0, sticky="ew")
-
-        root_buttons = ttk.Frame(roots_box)
-        root_buttons.grid(row=0, column=1, rowspan=2, sticky="nw", padx=(12, 0))
-        self.add_root_button = ttk.Button(
-            root_buttons, text="添加文件夹…", command=self._choose_root, width=18
-        )
-        self.add_root_button.grid(row=0, column=0, sticky="ew")
         self.remove_root_button = ttk.Button(
-            root_buttons,
-            text="移除所选根目录",
+            self.roots_panel,
+            text="移除所选目录",
+            style="Surface.Secondary.TButton",
             command=self._remove_selected_root,
-            width=18,
         )
-        self.remove_root_button.grid(row=1, column=0, sticky="ew", pady=(6, 0))
-        ttk.Label(
-            roots_box,
-            text="可添加多个具体文件夹；不会默认添加 C 盘、用户主目录或其他任何位置。移除根目录会使当前列表失效，需要重新扫描。",
-            foreground="#4b5563",
-        ).grid(row=2, column=0, columnspan=2, sticky="w", pady=(5, 0))
+        self.remove_root_button.grid(
+            row=0, column=1, rowspan=2, padx=(8, 10), pady=(9, 4), sticky="n"
+        )
+        self.roots_hint_label = tk.Label(
+            self.roots_panel,
+            text="可添加多个具体文件夹；移除目录会使当前结果失效，需要重新扫描。",
+            font=font(9),
+            bg=COLORS["surface_alt"],
+            fg=COLORS["text_secondary"],
+            justify="left",
+            anchor="w",
+        )
+        self.roots_hint_label.grid(row=1, column=0, sticky="w", padx=10, pady=(0, 8))
+        self.roots_panel.grid_remove()
 
-        # 3) 扫描动作
-        actions = ttk.Frame(outer)
-        actions.grid(row=2, column=0, sticky="ew", pady=(0, 8))
-        self.scan_button = tk.Button(
-            actions,
-            text="开始扫描（只读）",
-            command=self.start_scan,
-            bg="#2457c5",
-            fg="white",
-            activebackground="#1a429c",
-            activeforeground="white",
-            disabledforeground="#e5e7eb",
-            relief="flat",
-            bd=0,
-            padx=16,
-            pady=7,
-            cursor="hand2",
-            font=(family, 10, "bold"),
+        # 3) 候选列表：主表只保留重点，其余信息交给详情面板。
+        results_card = RoundedCard(
+            outer,
+            outer_bg=COLORS["page"],
+            surface=COLORS["surface"],
+            border=COLORS["border"],
+            radius=18,
+            padding=(18, 15),
         )
-        self.scan_button.grid(row=0, column=0, sticky="w")
-        self.cancel_button = tk.Button(
-            actions,
-            text="取消扫描 / 操作",
-            command=self.cancel_operation,
-            bg="#e2e8f0",
-            fg="#111827",
-            activebackground="#cbd5e1",
-            activeforeground="#111827",
-            disabledforeground="#94a3b8",
-            relief="flat",
-            bd=0,
-            padx=14,
-            pady=7,
-            cursor="hand2",
-            font=(family, 10),
+        results_card.grid(row=3, column=0, sticky="nsew", pady=(0, 10))
+        results_body = results_card.body
+        results_body.columnconfigure(0, weight=1)
+        results_body.rowconfigure(2, weight=1)
+        toolbar = tk.Frame(results_body, bg=COLORS["surface"])
+        toolbar.grid(row=0, column=0, sticky="ew")
+        toolbar.columnconfigure(2, weight=1)
+        tk.Label(
+            toolbar,
+            text="候选备份",
+            font=font(12, "bold"),
+            bg=COLORS["surface"],
+            fg=COLORS["text"],
+        ).grid(row=0, column=0, sticky="w")
+        self.count_badge = tk.Label(
+            toolbar,
+            textvariable=self.count_var,
+            font=font(9),
+            bg=COLORS["accent_soft"],
+            fg=COLORS["accent_text"],
+            padx=10,
+            pady=3,
         )
-        self.cancel_button.grid(row=0, column=1, sticky="w", padx=(8, 0))
-        self.progress = ttk.Progressbar(actions, mode="indeterminate", length=190)
-        self.progress.grid(row=0, column=2, sticky="w", padx=(16, 0))
-        self.delete_button = tk.Button(
-            actions,
-            text="移到回收站…",
-            command=self.request_delete,
-            bg="#b45309",
-            fg="white",
-            activebackground="#92400e",
-            activeforeground="white",
-            disabledforeground="#f3e0c4",
-            relief="flat",
-            bd=0,
-            padx=16,
-            pady=7,
-            cursor="hand2",
-            font=(family, 10, "bold"),
+        self.count_badge.grid(row=0, column=1, sticky="w", padx=(10, 0))
+        search_wrap = tk.Frame(toolbar, bg=COLORS["surface"])
+        search_wrap.grid(row=0, column=3, sticky="e")
+        self.search_wrap = search_wrap
+        tk.Label(
+            search_wrap,
+            text="搜索",
+            font=font(9),
+            bg=COLORS["surface"],
+            fg=COLORS["text_secondary"],
+        ).pack(side="left", padx=(0, 6))
+        self.filter_entry = ttk.Entry(search_wrap, textvariable=self.filter_var, width=27)
+        self.filter_entry.pack(side="left")
+        self.clear_filter_button = ttk.Button(
+            search_wrap,
+            text="×",
+            style="Small.Ghost.TButton",
+            command=self._clear_search,
         )
-        self.delete_button.grid(row=0, column=3, sticky="w", padx=(16, 0))
-        self.rules_button = ttk.Button(
-            actions, text="识别规则设置…", command=self.open_rules_dialog
+        self.clear_filter_button.pack(side="left", padx=(2, 0))
+        self.clear_filter_button.pack_forget()
+        self.advanced_toggle_var = tk.StringVar(value="筛选与排序 ▾")
+        self.advanced_toggle_button = ttk.Button(
+            toolbar,
+            textvariable=self.advanced_toggle_var,
+            style="Surface.Ghost.TButton",
+            command=self._toggle_advanced_panel,
         )
-        self.rules_button.grid(row=0, column=4, sticky="w", padx=(16, 0))
-        ttk.Label(actions, text="普通用户权限 · 离线可用", foreground="#4b5563").grid(
-            row=0, column=5, sticky="e", padx=(16, 0)
-        )
-        actions.columnconfigure(5, weight=1)
+        self.advanced_toggle_button.grid(row=0, column=4, sticky="e", padx=(6, 0))
 
-        # 4) 筛选、排序与勾选
-        options = ttk.LabelFrame(outer, text="2. 筛选、排序与勾选（默认创建时间新 → 旧）", padding=(10, 7))
-        options.grid(row=3, column=0, sticky="ew", pady=(0, 8))
-        options.columnconfigure(1, weight=1)
-        ttk.Label(options, text="筛选（名称 / 路径 / 类型）：").grid(row=0, column=0, sticky="w")
-        self.filter_entry = ttk.Entry(options, textvariable=self.filter_var, width=28)
-        self.filter_entry.grid(row=0, column=1, sticky="ew", padx=(4, 8))
+        self.advanced_panel = tk.Frame(
+            results_body,
+            bg=COLORS["surface_alt"],
+            highlightthickness=1,
+            highlightbackground=COLORS["border_soft"],
+        )
+        self.advanced_panel.grid(row=1, column=0, sticky="ew", pady=(10, 0))
+        advanced_inner = tk.Frame(self.advanced_panel, bg=COLORS["surface_alt"])
+        advanced_inner.pack(fill="x", padx=12, pady=9)
+        advanced_label_style = {
+            "font": font(9),
+            "bg": COLORS["surface_alt"],
+            "fg": COLORS["text_secondary"],
+        }
+        tk.Label(advanced_inner, text="类型", **advanced_label_style).grid(
+            row=0, column=0, sticky="w"
+        )
         self.kind_combo = ttk.Combobox(
-            options,
+            advanced_inner,
             textvariable=self.kind_var,
             values=[label for _value, label in KIND_FILTER_LABELS.items()],
             state="readonly",
-            width=11,
+            width=12,
         )
-        self.kind_combo.grid(row=0, column=2, sticky="w", padx=(0, 12))
+        self.kind_combo.grid(row=0, column=1, sticky="w", padx=(6, 18))
         self.kind_combo.bind("<<ComboboxSelected>>", lambda _event: self._refresh_view())
-        ttk.Label(options, text="排序：").grid(row=0, column=3, sticky="w")
+        tk.Label(advanced_inner, text="排序", **advanced_label_style).grid(
+            row=0, column=2, sticky="w"
+        )
         self.sort_combo = ttk.Combobox(
-            options,
+            advanced_inner,
             textvariable=self.sort_var,
             values=[option.label for option in SORT_OPTIONS],
             state="readonly",
-            width=19,
+            width=20,
         )
-        self.sort_combo.grid(row=0, column=4, sticky="w", padx=(4, 12))
+        self.sort_combo.grid(row=0, column=3, sticky="w", padx=(6, 18))
         self.sort_combo.bind("<<ComboboxSelected>>", lambda _event: self._refresh_view())
+        advanced_inner.columnconfigure(4, weight=1)
         self.check_visible_button = ttk.Button(
-            options, text="勾选当前筛选结果", command=self._check_visible
+            advanced_inner,
+            text="勾选当前筛选结果",
+            style="Secondary.TButton",
+            command=self._check_visible,
         )
         self.check_visible_button.grid(row=0, column=5, sticky="e", padx=(0, 6))
         self.clear_checks_button = ttk.Button(
-            options, text="清除全部勾选", command=self._clear_checks
+            advanced_inner,
+            text="清除全部勾选",
+            style="Alt.Ghost.TButton",
+            command=self._clear_checks,
         )
         self.clear_checks_button.grid(row=0, column=6, sticky="e")
+        self.advanced_panel.grid_remove()
 
-        # 5) 列表
-        list_box = ttk.LabelFrame(
-            outer,
-            text="3. 候选备份列表（请自行核对；只有勾选项才会进入删除确认）",
-            padding=(8, 6),
-        )
-        list_box.grid(row=4, column=0, sticky="nsew", pady=(0, 8))
-        list_box.columnconfigure(0, weight=1)
-        list_box.rowconfigure(0, weight=1)
-        tree_wrap = ttk.Frame(list_box)
+        content = tk.Frame(results_body, bg=COLORS["surface"])
+        content.grid(row=2, column=0, sticky="nsew", pady=(10, 0))
+        content.columnconfigure(0, weight=1)
+        content.rowconfigure(0, weight=1)
+        tree_wrap = tk.Frame(content, bg=COLORS["surface"])
         tree_wrap.grid(row=0, column=0, sticky="nsew")
         tree_wrap.columnconfigure(0, weight=1)
         tree_wrap.rowconfigure(0, weight=1)
@@ -761,97 +903,389 @@ class BackupCleanerApp:
         self.tree = ttk.Treeview(
             tree_wrap,
             columns=columns,
+            displaycolumns=("modpack", "name", "size", "created"),
             show="tree headings",
             selectmode="browse",
-            height=13,
+            height=9,
         )
         self.tree.grid(row=0, column=0, sticky="nsew")
         vsb = ttk.Scrollbar(tree_wrap, orient="vertical", command=self.tree.yview)
-        hsb = ttk.Scrollbar(tree_wrap, orient="horizontal", command=self.tree.xview)
-        self.tree.configure(yscrollcommand=vsb.set, xscrollcommand=hsb.set)
+        self.tree.configure(yscrollcommand=vsb.set)
         vsb.grid(row=0, column=1, sticky="ns")
-        hsb.grid(row=1, column=0, sticky="ew")
-        self.tree.column("#0", width=44, minwidth=44, stretch=False, anchor="center")
+        self.tree.column("#0", width=48, minwidth=48, stretch=False, anchor="center")
         self.tree.heading("#0", text="选择")
-        self.tree.column("name", width=155, minwidth=115, stretch=False, anchor="w")
+        self.tree.column("name", width=230, minwidth=150, stretch=True, anchor="w")
         self.tree.heading("name", text="名称")
-        self.tree.column("modpack", width=155, minwidth=130, stretch=False, anchor="w")
+        self.tree.column("modpack", width=155, minwidth=125, stretch=False, anchor="w")
         self.tree.heading("modpack", text="来源整合包")
-        self.tree.column("path", width=275, minwidth=190, stretch=True, anchor="w")
+        self.tree.column("path", width=275, minwidth=190, stretch=False, anchor="w")
         self.tree.heading("path", text="完整路径")
         self.tree.column("kind", width=125, minwidth=115, stretch=False, anchor="w")
         self.tree.heading("kind", text="候选类型")
         self.tree.column("reason", width=250, minwidth=180, stretch=False, anchor="w")
         self.tree.heading("reason", text="命中依据")
-        self.tree.column("size", width=120, minwidth=110, stretch=False, anchor="e")
+        self.tree.column("size", width=110, minwidth=100, stretch=False, anchor="e")
         self.tree.heading("size", text="大小", command=lambda: self._on_heading("size"))
-        self.tree.column("created", width=145, minwidth=138, stretch=False, anchor="center")
+        self.tree.column("created", width=155, minwidth=145, stretch=False, anchor="center")
         self.tree.heading("created", text="创建时间", command=lambda: self._on_heading("created"))
         self.tree.column("modified", width=145, minwidth=138, stretch=False, anchor="center")
         self.tree.heading("modified", text="修改时间（参考）")
-        self.tree.tag_configure("checked", background="#e7f0ff")
+        self.tree.tag_configure("even", background=COLORS["surface"])
+        self.tree.tag_configure("odd", background=COLORS["row_alt"])
+        self.tree.tag_configure("checked", background=COLORS["row_checked"])
         self.tree.bind("<Button-1>", self._on_tree_click)
         self.tree.bind("<space>", self._on_tree_space)
         self.tree.bind("<Double-1>", self._on_tree_double_click)
+        self.tree.bind("<<TreeviewSelect>>", self._on_tree_selection_changed)
 
-        summary_wrap = ttk.Frame(list_box)
-        summary_wrap.grid(row=1, column=0, sticky="ew")
-        summary_wrap.columnconfigure(0, weight=1)
-        ttk.Label(
-            summary_wrap, textvariable=self.summary_var, style="Summary.TLabel"
-        ).grid(row=0, column=0, sticky="w", pady=(6, 0))
-        ttk.Label(summary_wrap, textvariable=self.count_var).grid(
-            row=0, column=1, sticky="e", pady=(6, 0)
+        # 表格中央的空状态；只有没有可见行时显示。
+        self.empty_title_var = tk.StringVar()
+        self.empty_detail_var = tk.StringVar()
+        self.empty_state_frame = tk.Frame(tree_wrap, bg=COLORS["surface"])
+        self.empty_state_title = tk.Label(
+            self.empty_state_frame,
+            textvariable=self.empty_title_var,
+            font=font(12, "bold"),
+            bg=COLORS["surface"],
+            fg=COLORS["text"],
         )
+        self.empty_state_title.pack(pady=(0, 6))
+        self.empty_state_detail = tk.Label(
+            self.empty_state_frame,
+            textvariable=self.empty_detail_var,
+            font=font(10),
+            bg=COLORS["surface"],
+            fg=COLORS["text_secondary"],
+            wraplength=470,
+            justify="center",
+        )
+        self.empty_state_detail.pack()
+        self.empty_action_button = ttk.Button(
+            self.empty_state_frame,
+            text="清除筛选",
+            style="Secondary.TButton",
+            command=self._run_empty_action,
+        )
+        self._empty_action: Callable[[], None] | None = None
 
-        # 6) 问题与操作报告
-        issues_box = ttk.LabelFrame(
+        # 右侧详情：主表的隐藏信息都在这里，一次只看一项。
+        self.details_card = RoundedCard(
+            content,
+            outer_bg=COLORS["surface"],
+            surface=COLORS["surface_alt"],
+            border=COLORS["border_soft"],
+            radius=14,
+            padding=(16, 10),
+            min_width=306,
+        )
+        self.details_card.grid(row=0, column=1, sticky="ns", padx=(14, 0))
+        details_body = self.details_card.body
+        details_body.columnconfigure(0, weight=1)
+        details_body.rowconfigure(0, weight=1)
+        self.details_canvas = tk.Canvas(
+            details_body,
+            bg=COLORS["surface_alt"],
+            highlightthickness=0,
+            bd=0,
+            relief="flat",
+            takefocus=False,
+        )
+        self.details_scrollbar = ttk.Scrollbar(
+            details_body,
+            orient="vertical",
+            command=self.details_canvas.yview,
+        )
+        self.details_canvas.configure(yscrollcommand=self.details_scrollbar.set)
+        self.details_canvas.grid(row=0, column=0, sticky="nsew")
+        self.details_content = tk.Frame(self.details_canvas, bg=COLORS["surface_alt"])
+        self._details_window = self.details_canvas.create_window(
+            (0, 0), anchor="nw", window=self.details_content
+        )
+        self.details_content.bind("<Configure>", self._on_details_content_configure)
+        self.details_canvas.bind("<Configure>", self._on_details_canvas_configure)
+        self.details_canvas.bind("<MouseWheel>", self._on_details_mousewheel)
+        self.details_placeholder = tk.Label(
+            self.details_content,
+            text="选中一项，查看\n完整路径、命中依据\n和更多时间信息。",
+            font=font(10),
+            bg=COLORS["surface_alt"],
+            fg=COLORS["text_secondary"],
+            justify="center",
+        )
+        self.details_placeholder.grid(row=0, column=0)
+        self.detail_fields = tk.Frame(self.details_content, bg=COLORS["surface_alt"])
+        self.detail_fields.columnconfigure(0, weight=1)
+        self.detail_fields.columnconfigure(1, weight=1)
+        self._detail_vars: dict[str, tk.StringVar] = {}
+
+        def detail_var(name: str) -> tk.StringVar:
+            value = tk.StringVar()
+            self._detail_vars[name] = value
+            return value
+
+        def muted_label(text: str, row: int, **kwargs: Any) -> tk.Label:
+            widget = tk.Label(
+                self.detail_fields,
+                text=text,
+                font=font(9),
+                bg=COLORS["surface_alt"],
+                fg=COLORS["text_secondary"],
+                anchor="w",
+                **kwargs,
+            )
+            widget.grid(row=row, column=0, columnspan=2, sticky="w")
+            return widget
+
+        def top_label(name: str, row: int, *, bold: bool, color: str, size: int = 10) -> tk.Label:
+            widget = tk.Label(
+                self.detail_fields,
+                textvariable=detail_var(name),
+                font=font(size, "bold" if bold else "normal"),
+                bg=COLORS["surface_alt"],
+                fg=color,
+                anchor="w",
+                justify="left",
+                wraplength=260,
+            )
+            widget.grid(row=row, column=0, columnspan=2, sticky="w")
+            return widget
+
+        modpack_header = tk.Frame(self.detail_fields, bg=COLORS["surface_alt"])
+        modpack_header.grid(row=0, column=0, columnspan=2, sticky="w")
+        tk.Label(
+            modpack_header,
+            text="来源整合包",
+            font=font(9),
+            bg=COLORS["surface_alt"],
+            fg=COLORS["text_secondary"],
+        ).pack(side="left")
+        tk.Label(
+            modpack_header,
+            textvariable=detail_var("modpack"),
+            font=font(13, "bold"),
+            bg=COLORS["surface_alt"],
+            fg=COLORS["accent_text"],
+        ).pack(side="left", padx=(8, 0))
+        top_label("name", 1, bold=True, color=COLORS["text"], size=11).grid_configure(
+            pady=(4, 0)
+        )
+        path_header = tk.Frame(self.detail_fields, bg=COLORS["surface_alt"])
+        path_header.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(6, 0))
+        path_header.columnconfigure(0, weight=1)
+        tk.Label(
+            path_header,
+            text="完整路径",
+            font=font(9),
+            bg=COLORS["surface_alt"],
+            fg=COLORS["text_secondary"],
+            anchor="w",
+        ).grid(row=0, column=0, sticky="w")
+        self.copy_path_button = ttk.Button(
+            path_header,
+            text="复制完整路径",
+            style="Alt.Ghost.TButton",
+            command=self._copy_inspected_path,
+        )
+        self.copy_path_button.grid(row=0, column=1, sticky="e")
+        top_label("path", 3, bold=False, color=COLORS["text_secondary"], size=9)
+        muted_label("命中依据", 4).grid_configure(pady=(6, 1))
+        self.reason_value_label = top_label(
+            "reason", 5, bold=False, color=COLORS["accent_text"], size=10
+        )
+        self.reason_value_label.configure(
+            bg=COLORS["accent_soft"], padx=8, pady=4, wraplength=242
+        )
+        detail_var("kind")
+        detail_var("size")
+        detail_var("created")
+        detail_var("modified")
+        meta_summary = detail_var("meta_summary")
+        meta_grid = tk.Frame(self.detail_fields, bg=COLORS["surface_alt"])
+        meta_grid.grid(row=6, column=0, columnspan=2, sticky="ew", pady=(7, 0))
+        meta_grid.columnconfigure(1, weight=1)
+        for offset, (label, variable) in enumerate(
+            (
+                ("类型与大小", meta_summary),
+                ("创建时间", self._detail_vars["created"]),
+                ("修改时间（参考）", self._detail_vars["modified"]),
+            )
+        ):
+            tk.Label(
+                meta_grid,
+                text=label,
+                font=font(9),
+                bg=COLORS["surface_alt"],
+                fg=COLORS["text_secondary"],
+                anchor="w",
+            ).grid(row=offset, column=0, sticky="w", pady=(1, 0))
+            tk.Label(
+                meta_grid,
+                textvariable=variable,
+                font=font(9, "bold" if offset == 0 else "normal"),
+                bg=COLORS["surface_alt"],
+                fg=COLORS["text"],
+                anchor="e",
+                justify="right",
+            ).grid(row=offset, column=1, sticky="e", pady=(1, 0))
+        self.detail_fields.grid(row=0, column=0, sticky="new")
+        self._apply_reason_style(False)
+        self.detail_fields.grid_remove()
+        self._bind_details_mousewheel(self.details_content)
+
+        # 4) 可折叠报告。默认收起，只有问题或操作结果才值得占用高度。
+        self.report_card = RoundedCard(
             outer,
-            text="问题与操作报告（扫描问题；以及移到回收站的结果）",
-            padding=(8, 4),
+            outer_bg=COLORS["page"],
+            surface=COLORS["surface"],
+            border=COLORS["border"],
+            radius=16,
+            padding=(18, 12),
         )
-        issues_box.grid(row=5, column=0, sticky="ew", pady=(0, 7))
-        issues_box.columnconfigure(0, weight=1)
+        self.report_card.grid(row=4, column=0, sticky="ew", pady=(0, 10))
+        self.report_card.body.columnconfigure(0, weight=1)
+        report_header = tk.Frame(self.report_card.body, bg=COLORS["surface"])
+        report_header.grid(row=0, column=0, sticky="ew")
+        report_header.columnconfigure(0, weight=1)
+        tk.Label(
+            report_header,
+            text="报告详情",
+            font=font(10, "bold"),
+            bg=COLORS["surface"],
+            fg=COLORS["text"],
+        ).grid(row=0, column=0, sticky="w")
+        ttk.Button(
+            report_header,
+            text="收起",
+            style="Small.Ghost.TButton",
+            command=lambda: self._set_report_expanded(False),
+        ).grid(row=0, column=1, sticky="e")
+        report_wrap = tk.Frame(self.report_card.body, bg=COLORS["surface"])
+        report_wrap.grid(row=1, column=0, sticky="ew", pady=(6, 0))
+        report_wrap.columnconfigure(0, weight=1)
         self.issues_text = tk.Text(
-            issues_box,
+            report_wrap,
             height=4,
             wrap="word",
-            relief="solid",
-            borderwidth=1,
+            relief="flat",
+            borderwidth=0,
             highlightthickness=0,
-            bg="#fbfcfe",
-            fg="#374151",
-            padx=6,
-            pady=3,
+            bg=COLORS["surface_alt"],
+            fg=COLORS["text"],
+            padx=10,
+            pady=8,
+            font=font(10),
         )
-        issues_scroll = ttk.Scrollbar(issues_box, orient="vertical", command=self.issues_text.yview)
+        issues_scroll = ttk.Scrollbar(
+            report_wrap, orient="vertical", command=self.issues_text.yview
+        )
         self.issues_text.configure(yscrollcommand=issues_scroll.set, state="disabled")
         self.issues_text.grid(row=0, column=0, sticky="ew")
         issues_scroll.grid(row=0, column=1, sticky="ns")
+        self.report_card.grid_remove()
 
-        # 7) 状态栏
-        self.status_label = tk.Label(
+        # 5) 底部操作栏：只有满足条件时，移到回收站才成为暖色重点。
+        actions_card = RoundedCard(
             outer,
+            outer_bg=COLORS["page"],
+            surface=COLORS["surface"],
+            border=COLORS["border_soft"],
+            radius=16,
+            padding=(18, 12),
+        )
+        actions_card.grid(row=5, column=0, sticky="ew", pady=(0, 8))
+        actions_body = actions_card.body
+        actions_body.columnconfigure(0, weight=1)
+        summary_wrap = tk.Frame(actions_body, bg=COLORS["surface"])
+        summary_wrap.grid(row=0, column=0, sticky="w")
+        self.summary_label = tk.Label(
+            summary_wrap,
+            textvariable=self.summary_var,
+            font=font(11, "bold"),
+            bg=COLORS["surface"],
+            fg=COLORS["text"],
+            anchor="w",
+        )
+        self.summary_label.grid(row=0, column=0, sticky="w")
+        self.selection_note_label = tk.Label(
+            summary_wrap,
+            text="核对路径与依据后勾选；确认前仍会复核。",
+            font=font(9),
+            bg=COLORS["surface"],
+            fg=COLORS["text_secondary"],
+            anchor="w",
+        )
+        self.selection_note_label.grid(row=1, column=0, sticky="w", pady=(2, 0))
+        actions_right = tk.Frame(actions_body, bg=COLORS["surface"])
+        actions_right.grid(row=0, column=1, sticky="e")
+        self.progress = ttk.Progressbar(
+            actions_right,
+            mode="indeterminate",
+            length=120,
+            style="Soft.Horizontal.TProgressbar",
+        )
+        self.progress.grid(row=0, column=0, padx=(0, 8))
+        self.progress.grid_remove()
+        self.cancel_button = ttk.Button(
+            actions_right,
+            text="取消扫描 / 操作",
+            style="Surface.Secondary.TButton",
+            command=self.cancel_operation,
+        )
+        self.cancel_button.grid(row=0, column=1, padx=(0, 4))
+        self.cancel_button.configure(state="disabled")
+        self.cancel_button.grid_remove()
+        self.report_toggle_var = tk.StringVar(value=self._report_summary)
+        self.report_toggle_button = ttk.Button(
+            actions_right,
+            textvariable=self.report_toggle_var,
+            style="Surface.Ghost.TButton",
+            command=self._toggle_report,
+        )
+        self.report_toggle_button.grid(row=0, column=2, padx=(4, 8))
+        self.delete_button = ttk.Button(
+            actions_right,
+            text="移到回收站…",
+            style="Danger.TButton",
+            command=self.request_delete,
+        )
+        self.delete_button.grid(row=0, column=3)
+
+        # 6) 安静的单行页脚：状态消息 + 版本/离线提示。
+        footer = tk.Frame(outer, bg=COLORS["page"])
+        footer.grid(row=6, column=0, sticky="ew")
+        footer.columnconfigure(0, weight=1)
+        self.status_label = tk.Label(
+            footer,
             textvariable=self.status_var,
             anchor="w",
             justify="left",
-            bg="#e9eef6",
-            fg="#1f2d42",
-            padx=9,
-            pady=5,
+            bg=COLORS["page"],
+            fg=COLORS["text_secondary"],
+            font=font(9),
+            padx=2,
+            pady=2,
         )
-        self.status_label.grid(row=6, column=0, sticky="ew")
+        self.status_label.grid(row=0, column=0, sticky="w")
+        tk.Label(
+            footer,
+            text=f"v{__version__} · 普通用户权限 · 离线可用",
+            font=font(9),
+            bg=COLORS["page"],
+            fg=COLORS["text_secondary"],
+        ).grid(row=0, column=1, sticky="e")
         outer.bind("<Configure>", self._on_outer_configure)
 
     def _on_outer_configure(self, event: tk.Event) -> None:
-        width = max(360, int(event.width) - 32)
+        width = max(360, int(event.width) - 48)
         try:
-            self.banner_label.configure(wraplength=width)
-            self.status_label.configure(wraplength=max(300, width - 20))
+            self.banner_label.configure(wraplength=max(300, width - 44))
+            self.status_label.configure(wraplength=max(260, width - 290))
+            self.roots_hint_label.configure(wraplength=max(280, width - 200))
         except tk.TclError:
             pass
 
     # ------------------------------------------------------------------ 根目录与规则
+
     def _set_status(self, text: str) -> None:
         self.status_var.set(text)
 
@@ -922,6 +1356,41 @@ class BackupCleanerApp:
         self.roots_listbox.delete(0, "end")
         for root in self.roots:
             self.roots_listbox.insert("end", root)
+        if not self.roots and self._roots_panel_open:
+            self._set_roots_panel_open(False)
+        if not self.roots:
+            self.scope_summary_var.set("尚未添加目录")
+            self.add_root_button.configure(text="添加扫描目录…", style="Primary.TButton")
+            self.manage_roots_button.grid_remove()
+        else:
+            if len(self.roots) == 1:
+                summary = f"已记住 1 个目录 · {_compact_path(self.roots[0])}"
+            else:
+                first_name = os.path.basename(self.roots[0].rstrip("\\/")) or self.roots[0]
+                summary = f"已记住 {len(self.roots)} 个目录 · {first_name} 等"
+            self.scope_summary_var.set(summary)
+            self.add_root_button.configure(text="添加目录…", style="Surface.Secondary.TButton")
+            self.manage_roots_button.configure(
+                text="管理目录 ▴" if self._roots_panel_open else "管理目录 ▾"
+            )
+            self.manage_roots_button.grid()
+        self._update_controls()
+
+    def _set_roots_panel_open(self, opened: bool) -> None:
+        self._roots_panel_open = bool(opened and self.roots)
+        if self._roots_panel_open:
+            self.roots_panel.grid()
+            self.manage_roots_button.configure(text="管理目录 ▴")
+        else:
+            self.roots_panel.grid_remove()
+            self.manage_roots_button.configure(text="管理目录 ▾")
+        self.root.update_idletasks()
+        self.scope_card.refresh_layout()
+
+    def _toggle_roots_panel(self) -> None:
+        if self._is_busy() or not self.roots:
+            return
+        self._set_roots_panel_open(not self._roots_panel_open)
 
     def _choose_root(self) -> None:
         if self._is_busy():
@@ -957,6 +1426,7 @@ class BackupCleanerApp:
         self.roots.append(normalized)
         self._refresh_roots_list()
         self._invalidate_results()
+        self._set_roots_panel_open(False)
         message = f"已添加扫描根目录：{normalized}。请点击“开始扫描（只读）”。"
         persist_error = self._remember_roots()
         if persist_error is not None:
@@ -978,6 +1448,7 @@ class BackupCleanerApp:
                 del self.roots[index]
         self._refresh_roots_list()
         self._invalidate_results()
+        self._set_roots_panel_open(False)
         message = "已移除所选扫描根目录；之前的结果已清空，请重新扫描。"
         persist_error = self._remember_roots()
         if persist_error is not None:
@@ -1017,8 +1488,10 @@ class BackupCleanerApp:
         self.selection.clear()
         self._visible = []
         self._scanned_so_far = 0
+        self._inspected_path = None
         self._refresh_view()
         self._show_issues()
+        self._set_report_expanded(False)
 
     # ------------------------------------------------------------------ 列表刷新与勾选
     def _sort_option(self) -> SortOption:
@@ -1040,6 +1513,7 @@ class BackupCleanerApp:
         for index, item in enumerate(visible):
             iid = f"row-{index}"
             checked = self.selection.is_checked(item.path)
+            row_tag = "checked" if checked else ("odd" if index % 2 else "even")
             self.tree.insert(
                 "",
                 "end",
@@ -1055,13 +1529,42 @@ class BackupCleanerApp:
                     format_local_time(item.created_at),
                     format_local_time(item.modified_at),
                 ),
-                tags=("checked",) if checked else (),
+                tags=(row_tag,),
             )
             self._visible_by_iid[iid] = item.path
         self._update_headings(option)
         self.count_var.set(f"当前显示 {len(visible)} / 共 {len(self.candidates)} 项")
         self.summary_var.set(format_selection_summary(self.selection.selected(self.candidates)))
+        if self.candidates:
+            self.count_badge.grid()
+            self.search_wrap.grid()
+            self.advanced_toggle_button.grid()
+            self.details_card.grid()
+        else:
+            self.count_badge.grid_remove()
+            self.search_wrap.grid_remove()
+            self.advanced_toggle_button.grid_remove()
+            self.details_card.grid_remove()
+        if self.filter_var.get():
+            if not self.clear_filter_button.winfo_manager():
+                self.clear_filter_button.pack(side="left", padx=(2, 0))
+        else:
+            self.clear_filter_button.pack_forget()
+        inspected = next(
+            (item for item in visible if item.path == self._inspected_path), None
+        )
+        if inspected is not None:
+            inspected_iid = next(
+                iid for iid, path in self._visible_by_iid.items() if path == inspected.path
+            )
+            if self.tree.selection() != (inspected_iid,):
+                self.tree.selection_set(inspected_iid)
+            self._show_candidate_details(inspected)
+        else:
+            self._show_empty_details()
         self._update_controls()
+        self._update_advanced_toggle()
+        self._refresh_empty_state()
 
     def _update_headings(self, option: SortOption) -> None:
         self.tree.heading("created", text="创建时间" + (" ↓" if option.key == "created" and option.descending else " ↑" if option.key == "created" else ""))
@@ -1070,6 +1573,199 @@ class BackupCleanerApp:
     def _on_filter_changed(self, *_args: Any) -> None:
         if hasattr(self, "tree"):
             self._refresh_view()
+
+    def _apply_reason_style(self, active: bool) -> None:
+        if active:
+            self.reason_value_label.configure(
+                bg=COLORS["accent_soft"], fg=COLORS["accent_text"]
+            )
+        else:
+            self.reason_value_label.configure(
+                bg=COLORS["surface_alt"], fg=COLORS["text_secondary"]
+            )
+
+    def _bind_details_mousewheel(self, widget: tk.Misc) -> None:
+        widget.bind("<MouseWheel>", self._on_details_mousewheel)
+        for child in widget.winfo_children():
+            self._bind_details_mousewheel(child)
+
+    def _on_details_mousewheel(self, event: tk.Event) -> str:
+        if self.details_content.winfo_reqheight() > self.details_canvas.winfo_height():
+            steps = -1 if getattr(event, "delta", 0) > 0 else 1
+            self.details_canvas.yview_scroll(steps * 3, "units")
+        return "break"
+
+    def _on_details_content_configure(self, _event: tk.Event | None = None) -> None:
+        self._update_details_scroll()
+
+    def _on_details_canvas_configure(self, event: tk.Event) -> None:
+        self.details_canvas.itemconfigure(self._details_window, width=max(1, event.width))
+        self._update_details_scroll()
+
+    def _update_details_scroll(self) -> None:
+        if not hasattr(self, "details_canvas"):
+            return
+        width = max(1, self.details_canvas.winfo_width())
+        height = self.details_content.winfo_reqheight()
+        self.details_canvas.configure(scrollregion=(0, 0, width, height))
+        if height > self.details_canvas.winfo_height() + 1:
+            if not self.details_scrollbar.winfo_manager():
+                self.details_scrollbar.grid(row=0, column=1, sticky="ns", padx=(6, 0))
+        else:
+            self.details_scrollbar.grid_remove()
+            self.details_canvas.yview_moveto(0)
+
+    def _show_empty_details(self) -> None:
+        self._inspected_path = None
+        self._last_inspected = None
+        for variable in self._detail_vars.values():
+            variable.set("")
+        self._apply_reason_style(False)
+        self.detail_fields.grid_remove()
+        self.details_placeholder.grid()
+        self.details_canvas.yview_moveto(0)
+
+    def _show_candidate_details(self, item: BackupCandidate) -> None:
+        self._inspected_path = item.path
+        self._last_inspected = item
+        self._detail_vars["modpack"].set(format_modpack(item.modpack))
+        self._detail_vars["name"].set(item.name)
+        self._detail_vars["path"].set(item.path)
+        self._detail_vars["reason"].set(item.matched_rule)
+        self._detail_vars["kind"].set(item.kind.label)
+        self._detail_vars["size"].set(format_candidate_size(item))
+        self._detail_vars["meta_summary"].set(
+            f"{item.kind.label} · {format_candidate_size(item)}"
+        )
+        self._detail_vars["created"].set(format_local_time(item.created_at))
+        self._detail_vars["modified"].set(format_local_time(item.modified_at))
+        self.details_placeholder.grid_remove()
+        self.detail_fields.grid()
+        self._apply_reason_style(True)
+        self.details_canvas.yview_moveto(0)
+
+    def _on_tree_selection_changed(self, _event: tk.Event | None = None) -> None:
+        if not hasattr(self, "tree"):
+            return
+        selection = self.tree.selection()
+        if not selection:
+            self._show_empty_details()
+            self._update_controls()
+            return
+        path = self._visible_by_iid.get(selection[0])
+        item = next((candidate for candidate in self._visible if candidate.path == path), None)
+        if item is None:
+            self._show_empty_details()
+        else:
+            self._show_candidate_details(item)
+        self._update_controls()
+
+    def _copy_inspected_path(self) -> None:
+        if self._inspected_path is None:
+            return
+        try:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(self._inspected_path)
+            self.root.update_idletasks()
+        except tk.TclError:
+            self._set_status("无法访问剪贴板，未复制路径。")
+            return
+        self._set_status("已复制完整路径到剪贴板。")
+
+    def _clear_search(self) -> None:
+        self.filter_var.set("")
+        self.filter_entry.focus_set()
+
+    def _clear_filters(self) -> None:
+        self.kind_var.set(KIND_FILTER_LABELS["all"])
+        self.filter_var.set("")
+
+    def _run_empty_action(self) -> None:
+        if self._empty_action is not None:
+            self._empty_action()
+
+    def _refresh_empty_state(self) -> None:
+        if not hasattr(self, "empty_state_frame"):
+            return
+        self._empty_action = None
+        if self._visible:
+            self.empty_action_button.pack_forget()
+            self.empty_state_frame.place_forget()
+            return
+        kind_filter = KIND_FILTER_VALUES_BY_LABEL.get(self.kind_var.get(), "all")
+        has_text_filter = bool(self.filter_var.get().strip())
+        has_kind_filter = kind_filter != "all"
+        if self.scan_running:
+            title = "正在只读扫描…"
+            detail = (
+                f"已检查 {self._scanned_so_far} 个路径，找到的候选会陆续显示在这里。\n"
+                "扫描只读，不会改动任何备份。"
+            )
+        elif self.delete_running:
+            title = "正在处理已勾选的备份…"
+            detail = "当前项完成后，其余项目才会开始处理。"
+        elif self.last_result is not None:
+            if self.last_result.cancelled:
+                title = "扫描已取消，结果不完整"
+                detail = (
+                    "取消前找到的候选仍列在上方（如果有）。"
+                    "结果不完整，不能据此执行移动；请重新完整扫描。"
+                )
+            elif not self.last_result.completed:
+                title = "扫描未完成"
+                detail = "请查看下方报告中的原因；未完整扫描前不会允许移到回收站。"
+            elif self.candidates and (has_text_filter or has_kind_filter):
+                title = "没有符合当前条件的候选"
+                detail = "可以清除搜索或关闭类型筛选。已勾选但被隐藏的项目仍会保留。"
+                self._empty_action = self._clear_filters
+            elif not self.candidates:
+                title = "没有找到候选备份"
+                detail = (
+                    "模组包、资源包和普通压缩包默认不会列为候选。\n"
+                    "可以检查扫描范围或识别规则后重新扫描。"
+                )
+            else:
+                self.empty_state_frame.place_forget()
+                return
+        elif not self.roots:
+            title = "从添加扫描目录开始"
+            detail = (
+                "选择 .minecraft 或具体备份目录。\n"
+                "程序只读取你明确添加的目录，不会自动扫描任何磁盘。"
+            )
+        else:
+            title = "扫描范围已准备好"
+            detail = (
+                "点击上方「开始扫描（只读）」，找到的候选会显示在这里。\n"
+                "扫描只会读取文件，不会移动或删除任何内容。"
+            )
+        self.empty_title_var.set(title)
+        self.empty_detail_var.set(detail)
+        if self._empty_action is None:
+            self.empty_action_button.pack_forget()
+        else:
+            self.empty_action_button.configure(text="清除筛选")
+            if not self.empty_action_button.winfo_manager():
+                self.empty_action_button.pack(pady=(12, 0))
+        self.empty_state_frame.place(relx=0.5, rely=0.48, anchor="center")
+        self.empty_state_frame.lift()
+
+    def _update_advanced_toggle(self) -> None:
+        kind_filter = KIND_FILTER_VALUES_BY_LABEL.get(self.kind_var.get(), "all")
+        suffix = " · 已启用" if kind_filter != "all" else ""
+        arrow = "▴" if self._advanced_panel_open else "▾"
+        self.advanced_toggle_var.set(f"筛选与排序{suffix} {arrow}")
+
+    def _set_advanced_panel_open(self, opened: bool) -> None:
+        self._advanced_panel_open = opened
+        if opened:
+            self.advanced_panel.grid()
+        else:
+            self.advanced_panel.grid_remove()
+        self._update_advanced_toggle()
+
+    def _toggle_advanced_panel(self) -> None:
+        self._set_advanced_panel_open(not self._advanced_panel_open)
 
     def _on_heading(self, column: str) -> None:
         current = self._sort_option()
@@ -1139,15 +1835,20 @@ class BackupCleanerApp:
         if path is None:
             return
         checked = self.selection.toggle(path)
+        row_index = int(iid.rsplit("-", 1)[-1])
+        row_tag = "checked" if checked else ("odd" if row_index % 2 else "even")
         self.tree.item(
             iid,
             text=CHECKED_GLYPH if checked else UNCHECKED_GLYPH,
-            tags=("checked",) if checked else (),
+            tags=(row_tag,),
         )
         self.tree.selection_set(iid)
         self.tree.focus(iid)
         self.tree.focus_set()
         self.summary_var.set(format_selection_summary(self.selection.selected(self.candidates)))
+        item = next((candidate for candidate in self._visible if candidate.path == path), None)
+        if item is not None:
+            self._show_candidate_details(item)
         self._update_controls()
 
     def toggle_checked_path(self, path: str) -> None:
@@ -1174,7 +1875,7 @@ class BackupCleanerApp:
         scanning = self.scan_running
         deleting = self.delete_running
         busy = scanning or deleting
-        self.scan_button.configure(state="disabled" if busy else "normal")
+        self.scan_button.configure(state="disabled" if busy or not self.roots else "normal")
         self.cancel_button.configure(
             state=(
                 "normal"
@@ -1183,9 +1884,20 @@ class BackupCleanerApp:
                 else "disabled"
             )
         )
+        if busy:
+            if not self.progress.winfo_manager():
+                self.progress.grid()
+            if not self.cancel_button.winfo_manager():
+                self.cancel_button.grid()
+        else:
+            self.progress.grid_remove()
+            self.cancel_button.grid_remove()
         for widget in (self.add_root_button, self.remove_root_button, self.rules_button):
             widget.state(["disabled"] if busy else ["!disabled"])
-        if not busy and not self.roots:
+        self.manage_roots_button.state(
+            ["disabled"] if busy or not self.roots else ["!disabled"]
+        )
+        if busy or not self.roots:
             self.remove_root_button.state(["disabled"])
         can_delete = (
             not busy
@@ -1201,6 +1913,22 @@ class BackupCleanerApp:
         self.filter_entry.configure(state="disabled" if deleting else "normal")
         self.kind_combo.configure(state="disabled" if deleting else "readonly")
         self.sort_combo.configure(state="disabled" if deleting else "readonly")
+        self.advanced_toggle_button.state(["disabled"] if deleting else ["!disabled"])
+        selected_count = len(self.selection)
+        self.summary_label.configure(
+            fg=COLORS["accent_text"] if selected_count else COLORS["text"]
+        )
+        if selected_count and can_delete:
+            self.selection_note_label.configure(
+                text="已勾选但尚未移动；点击“移到回收站…”后还会再次确认和复核。"
+            )
+        else:
+            self.selection_note_label.configure(
+                text="核对路径与依据后勾选；确认前仍会复核。"
+            )
+        self.copy_path_button.configure(
+            state="normal" if self._inspected_path is not None and not busy else "disabled"
+        )
 
     def _show_issues(self) -> None:
         if not hasattr(self, "issues_text"):
@@ -1227,6 +1955,35 @@ class BackupCleanerApp:
         self.issues_text.delete("1.0", "end")
         self.issues_text.insert("1.0", content)
         self.issues_text.configure(state="disabled")
+        if self.issues or self.last_deletion_result is not None:
+            parts: list[str] = []
+            if self.issues:
+                parts.append(f"{len(self.issues)} 个访问问题")
+            if self.last_deletion_result is not None:
+                parts.append("最新操作结果")
+            self._report_summary = "报告 · " + " / ".join(parts)
+        elif self.last_result is not None:
+            self._report_summary = "报告 · 未见访问问题"
+        else:
+            self._report_summary = "报告 · 暂无记录"
+        self._update_report_toggle()
+
+    def _update_report_toggle(self) -> None:
+        if not hasattr(self, "report_toggle_var"):
+            return
+        arrow = "▴" if self._report_expanded else "▾"
+        self.report_toggle_var.set(f"{self._report_summary} {arrow}")
+
+    def _set_report_expanded(self, expanded: bool) -> None:
+        self._report_expanded = bool(expanded)
+        if self._report_expanded:
+            self.report_card.grid()
+        else:
+            self.report_card.grid_remove()
+        self._update_report_toggle()
+
+    def _toggle_report(self) -> None:
+        self._set_report_expanded(not self._report_expanded)
 
     # ------------------------------------------------------------------ 后台扫描
     def start_scan(self) -> None:
@@ -1251,8 +2008,10 @@ class BackupCleanerApp:
         self._delete_outcomes = []
         self.selection.clear()
         self._visible = []
+        self._inspected_path = None
         self._refresh_view()
         self._show_issues()
+        self._set_report_expanded(False)
         self.progress.configure(mode="indeterminate", maximum=100, value=0)
         self.progress.start(12)
         self.status_var.set("正在只读扫描… 已检查 0 个路径。不会跟随链接；可随时点击“取消扫描”。")
@@ -1429,6 +2188,7 @@ class BackupCleanerApp:
     def _finish_delete(self, result: DeletionResult) -> None:
         self._end_delete_ui()
         self._apply_deletion_result(result)
+        self._set_report_expanded(True)
         moved = result.moved_count
         failed = result.failed_count
         not_attempted = result.not_attempted_count
@@ -1468,6 +2228,7 @@ class BackupCleanerApp:
         self._apply_deletion_result(
             DeletionResult(outcomes=outcomes, cancelled=was_cancelled)
         )
+        self._set_report_expanded(True)
         self._set_status(
             f"回收站操作出现错误：{message}。请查看下方报告并人工核对；"
             "未确认成功的项仍保留在列表中。"
@@ -1557,6 +2318,8 @@ class BackupCleanerApp:
                 f"正在复核并移到 Windows 回收站… {completed}/{self._delete_plan.count} 项已处理。"
                 "不会立即释放磁盘空间；可点击取消，当前正在移动的一项会完成后停止。"
             )
+        if self.scan_running:
+            self._refresh_empty_state()
         if not self._closing:
             self._poll_after_id = self.root.after(POLL_INTERVAL_MS, self._poll_queue)
 
@@ -1578,6 +2341,8 @@ class BackupCleanerApp:
         self.selection.clear()
         self._refresh_view()
         self._show_issues()
+        if result.issues:
+            self._set_report_expanded(True)
         count = len(self.candidates)
         issue_count = len(self.issues)
         if result.cancelled:
@@ -1608,6 +2373,7 @@ class BackupCleanerApp:
             completed=False,
         )
         self._show_issues()
+        self._set_report_expanded(True)
         self._refresh_view()
         self._set_status(
             f"扫描失败：{message}。已保留失败前找到的 {len(self.candidates)} 项候选；这些结果不完整。"
